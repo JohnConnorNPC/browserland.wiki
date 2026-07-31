@@ -1,6 +1,22 @@
 Floating windows are free-moving, overlapping windows you can place anywhere on the desktop. This page covers how to move, resize, minimize, close, pin, recolor, and arrange them. For the snap-to-tile and pop-out gestures, see [[Snapping-and-Pop-out]].
 
+## Floating vs. snapped: what carries over
+
+Most of the controls on this page live on a window's **title-bar right-click menu** (or its color button / a keyboard shortcut), so they work the same whether the window is floating or **snapped into the tiling strip** — see [[Snapping-and-Pop-out]]. The exceptions are the ones that only make sense for a free-floating window: dragging to move or resize, pinning, and the whole-desktop arrange and size-lock actions.
+
+| Control | Works on a snapped (tiled) window? |
+|---|---|
+| **Minimize** / **Restore** | Yes |
+| **Close** / **Terminate** / **Delete** | Yes |
+| **Recolor** (color button) | Yes |
+| Minimize / close shortcuts (`Ctrl+Alt+m` / `Ctrl+Alt+w`) | Yes — they act on the focused window in either mode |
+| Move / resize by dragging | Floating only — a snapped window is sized by its column width and arranged in the strip (see [[Columns-and-Widths]]) |
+| **Lock to screen (pin)** | Floating only — a snapped window is part of the strip and always scrolls with it; the pin exempts a floating window from following the strip's scroll |
+| Cascade / Tile / Minimize All / Lock Size | Floating only — these arrange the floating layer |
+
 ## Move and resize
+
+**Floating only.** Dragging applies to free-floating windows. A window that's **snapped into the tiling strip** is moved and sized through the strip instead — set its width with the column presets ([[Columns-and-Widths]]) and rearrange it with the strip actions ([[Arranging-Windows]]).
 
 - **Move** — Drag a floating window's title bar.
 - **Resize** — Drag its edges or corners.
@@ -9,7 +25,11 @@ Most of the remaining controls live on the **title-bar right-click menu** — ri
 
 ## Minimize, close, terminate, and delete
 
-A floating window's title-bar menu lets you get a window out of the way or close it. It's important to know that **closing is soft** — what actually happens depends on the window type.
+The title bar itself carries two buttons — **minimize** and **×** — and × is worth understanding: by default it **soft-closes** (the view detaches, a terminal's shell keeps running). Turn on **Control Panel → Windows → "Close (×) terminates terminal sessions"** and × instead hard-kills the session, optionally behind **"Confirm before terminating"**. The right-click **Close** stays the soft-close path either way.
+
+The rest of these actions are on **every** window's title-bar right-click menu, so they work the same whether the window is floating or **snapped into the tiling strip** — see [[Snapping-and-Pop-out]].
+
+A window's title-bar menu lets you get a window out of the way or close it. It's important to know that **closing is soft** — what actually happens depends on the window type.
 
 | Action | What it does |
 |---|---|
@@ -17,7 +37,7 @@ A floating window's title-bar menu lets you get a window out of the way or close
 | **Restore** | Brings a minimized window back (same menu item, when the window is minimized). |
 | **Close** | Soft close. A **terminal**'s shell keeps running so you can reattach later. A **non-empty sticky note** is retained and reopens from *Closed notes* in the **+** menu (an empty note is discarded). A **text editor**'s content is a file on the host, so closing it (after a save prompt for unsaved changes) leaves your file intact. A **file manager**, the **task manager**, and the Control Panel/help are ephemeral — Close just dismisses them. |
 | **Terminate** | Terminals only. Hard-kills the shell process tree. You're asked to confirm first. |
-| **Delete note** / **Delete file** | App windows other than the task manager, Control Panel, and help (notes, the text editor, the file manager). Permanently discards that window and its stored document. You're asked to confirm first. |
+| **Delete note** / **Delete file** | Intended for windows that own a saved document (notes and the text editor). The guard is a denylist of four window kinds, so some ephemeral windows show the item too — tracked as issue #186. Permanently discards that window and its stored document. You're asked to confirm first. |
 
 Because a closed terminal keeps its shell alive, **Terminate** is the only way to actually kill the process tree. For a sticky note or an editor file, **Close** preserves the content (a note in *Closed notes*, a file on disk), while **Delete** is the one path that throws it away.
 
@@ -28,13 +48,11 @@ You can also minimize or close the focused window from the keyboard:
 | Minimize focused window | `Ctrl+Alt+m` |
 | Close focused window | `Ctrl+Alt+w` |
 
-These are rebindable — see [[Keyboard-Shortcuts]].
-
-### Reopening a closed note
-
-If you close a sticky note that has content, it isn't lost: a non-empty closed note is listed under a **"Closed notes"** section at the bottom of the **+** (launch) menu. Click it there to reopen it. For more on the launch menu, see [[Taskbar]].
+These act on the focused window in either mode (floating or snapped), and they're rebindable — see [[Keyboard-Shortcuts]].
 
 ## Pin a window (lock to screen)
+
+**Floating only.** Pinning applies to floating windows. A window that's snapped into the tiling strip is part of the strip and always scrolls with it; the pin exists to exempt a floating window from following the strip's scroll — so the **Lock to screen** item only appears on a floating window's menu.
 
 By default a floating window scrolls away with the tiling strip. To keep it put, use the title-bar right-click menu:
 
@@ -42,6 +60,8 @@ By default a floating window scrolls away with the tiling strip. To keep it put,
 - **Unlock (scroll with strip)** — Reverses it, so the window scrolls with the strip again.
 
 ## Color and rename
+
+The **color button** is on every window's title bar, so **recolor works the same whether the window is floating or snapped** into the tiling strip.
 
 - **Recolor** — Use the **color button** in the window's title bar. You can pick from the palette, choose a custom color, or reuse a recent one.
 - **Rename** — Double-click an **app window's** title to rename it.

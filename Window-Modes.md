@@ -13,7 +13,7 @@ The window mode is a per-host setting (one tab per broker), so each host can be 
 
 You can flip between floating and tiling two ways:
 
-- **Control Panel → Window mode.** Open the [[Control Panel|Getting-Started]] (right-click the + button or the desktop → **🎛 Control panel**, or press `Ctrl+Alt+p`), then pick the window mode.
+- **Control Panel → Windows → Window mode.** Open the [[Control Panel|Getting-Started]] (right-click the + button and choose **Control panel**, or the desktop → **🎛 Control panel**, or press `Ctrl+Alt+p`), then pick the window mode.
 - **The "Toggle tiling mode" shortcut** — default `Ctrl+Alt+t`.
 
 The shortcut is rebindable like every other keyboard action. See [[Keyboard-Shortcuts]] to change it.
@@ -26,7 +26,7 @@ In tiling mode, windows live in **columns** arranged along a horizontal strip. T
 
 There are three ways to move the strip left and right:
 
-- Use the **workspace scrollbar**.
+- Use the **strip scrollbar**.
 - **Drag a window near the strip edge** — dragging toward the left or right edge scrolls the strip in that direction.
 - Use the **focus-column** and **move-column** shortcuts to bring off-screen columns into view as you focus or move them.
 

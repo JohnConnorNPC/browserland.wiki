@@ -1,18 +1,29 @@
-Browserland's desktop holds five kinds of windows, all opened from the launch (**+**) button on the taskbar: a **terminal**, a **sticky note**, a **CodeMirror text editor**, a **file manager**, and a **task manager**. This page explains what each one is for and how it behaves.
+Browserland's desktop holds several kinds of windows, all opened from the launch (**+**) button on the taskbar: a **terminal**, a **sticky note**, a **CodeMirror text editor**, a **file manager**, a **task manager**, a **Scratchpad**, and the **Control Panel**. (The in-app **help** guide opens the same way — see [[Getting-Started]].) This page explains what each one is for and how it behaves.
 
 ## Opening windows from the + menu
 
 The **+** button at the left of the taskbar is how you create windows:
 
-- **Left-click +** to launch the local broker's default terminal.
+- **Left-click +** to launch a terminal on your **default host** — the local broker unless you pick another in Control Panel → Hosts.
 - **Right-click +** for the full profile / app menu. Alongside the terminal profiles (grouped per broker when you have more than one host), it lists the app windows:
+
+The items appear in this order, which is the order the window kinds register in — not
+alphabetical:
 
 | Menu item | Opens |
 |---|---|
-| `📝 Sticky note` | A sticky note |
-| `📄 Text editor` | A CodeMirror text editor |
-| `🗂 File manager` | A file manager |
-| `🧰 Task manager` | A task manager |
+| `Control panel` | The Control Panel (settings) |
+| `Help` | The in-app help guide |
+| `Task manager` | A task manager |
+| `File manager` | A file manager |
+| `Text editor` | A CodeMirror text editor |
+| `Sticky note` | A sticky note |
+| `Scratchpad` | Broker-stored shared notes (from the Scratchpad mod) |
+| `Session recorder` | The session-recording library (play back recorded terminals) |
+
+Each row carries a small SVG icon rather than an emoji. Mods that ship **off** by default add
+their own rows once enabled — **Clipboard** (clipboard history) and **AI status** among them — and
+a **Closed notes** entry appears when there are sticky notes to restore.
 
 You can also open a terminal with the **New terminal** shortcut (`Ctrl+Alt+Enter` — see [[Keyboard-Shortcuts]]). See [[Taskbar]] for the rest of the + menu, including "Open in folder…" and the configurable Start button label.
 
@@ -22,29 +33,37 @@ A terminal runs a real shell on its broker host. The shell keeps running even wh
 
 Each terminal title bar carries a per-window **robot button** that sets that window's MCP (AI agent) access — off, read, or read-write. The robot icon briefly flashes when an agent reads the screen or types into the terminal. See [[MCP-and-AI-Agents]] for the full picture.
 
-A new terminal from the **+** button (left-click) or `Ctrl+Alt+Enter` always runs on the **local broker**; to start one on a remote host, pick its profile from the right-click **+** menu. See [[Hosts-and-Multi-Browser]] for adding hosts.
+Two more chips can appear in a terminal's title bar, both ambient — neither is a button:
 
-## Sticky note
+- a **git branch badge** showing the branch that terminal's working directory is on, with a
+  marker when the tree is dirty (from the Git mod);
+- a **🖱 mouse-mode chip**, shown for exactly as long as a full-screen program owns the mouse
+  (`lazygit`, `btop`, `mc`). Its tooltip carries the escape gesture. It comes from the Mouse mode
+  chip mod, which ships **enabled** — see [[Keyboard-Shortcuts]].
 
-A sticky note is a small, always-visible scratch pad for quick text. Notes stay out of the taskbar.
+The title bar used to carry a **📋 Agent docs button** that opened that folder's `AGENTS.md` / `CLAUDE.md`. It has been **retired**: the button guessed which folder you meant from the terminal's detected working directory, and when that guess was wrong it opened — and, once you saved, wrote to — a different project's `AGENTS.md`, with no way to tell from the window that it had. `AGENTS.md` and `CLAUDE.md` are ordinary files; open them with the **Text editor** (Open) or the **File manager** as you would any other. Agent-docs windows you already had open still restore and still save.
 
-If you close a sticky note that still has text in it, it is not lost: it appears under a **Closed notes** section at the bottom of the **+** (launch) menu. Click it there to reopen it. An empty note you close is simply discarded.
+A new terminal from `Ctrl+Alt+Enter` always runs on the **local broker**; a left-click on the **+** button launches on your **default host** — the local broker unless changed in Control Panel → Hosts. To start one on a specific host, pick its profile from the right-click **+** menu. See [[Hosts-and-Multi-Browser]] for adding hosts and setting the default.
 
-## CodeMirror text editor
+**Pasting images**: paste a screenshot (e.g. `Win+Shift+S`) straight into a terminal with `Ctrl+V`, `Alt+V`, or a right-click. The image itself cannot cross into the remote shell's clipboard, so the desktop uploads it to that terminal's broker host and pastes the resulting **file path** instead — AI agents like Claude Code read a pasted image path just like a drag-and-dropped file. Pasted images are kept for a few hours in the host's temp area and swept automatically. If the clipboard carries both text and an image, the text wins. `Alt+V` and right-click image capture need an https (or localhost) page; `Ctrl+V` image paste works everywhere.
 
-The text editor is a CodeMirror-backed editor with syntax highlighting, used to view and edit files. It opens at the **active terminal's working directory and host**, so it follows wherever you currently are.
+## Session recorder
 
-The editor's content is backed by a real file on the host. Closing the editor with unsaved changes prompts you to save first; the editor window itself is not kept around, but your file on disk is safe once written.
+Every terminal title bar carries a **⏺ record button**: click to record that session, click again to stop and save it to the broker. The **Session recorder** window from the **+** menu lists saved recordings and plays them back in a window fixed at the original recorded size, with pause, speed, continuous reverse, and timestamped notes.
 
-## File manager
+**Control Panel → Mods → Session recorder → auto-record every session** (off by default) records every terminal as it opens, so nothing is missed for want of pressing ⏺ first. Switching it off again stops the recordings it started; a recording you began by hand keeps running. A long recording rolls over into numbered parts at the 50 MB size cap rather than stopping, and with auto-record on a page reload no longer warns before discarding the segment in progress. Recordings are never swept, so leaving it on grows the broker's `webterm_recordings/` directory until you delete from the library. See the **Session recorder** section of the in-app help for details.
 
-The file manager is a dual-pane file browser for moving around the filesystem and opening files into the text editor. Like the editor, it opens at the **active terminal's working directory and host**, so it follows where you are working.
+## Scratchpad
 
-## Task manager
+The Scratchpad is a single-instance window of tabbed notes stored on the broker, so it is shared across every browser connected to that host. Notes autosave as you type, and each tab keeps a browsable revision history. It comes from the default-on Scratchpad mod and requires the Text editor mod — disable either under Control Panel → Mods and the `Scratchpad` item disappears from the **+** menu.
 
-The task manager is a live monitor — not a saved document. It lists every running terminal / agent session across all hosts, and each entry expands to its child-process tree. From there you can **End** an individual process, or **destroy** the whole session — which kills its shell and closes the window.
+## Control Panel
 
-Because it is a live monitor, the task manager is never saved: closing it just dismisses it.
+The Control Panel is where you configure the desktop — appearance, window mode, drag-hold delay, hosts, MCP access, keyboard shortcuts, and more, with a tab per connected broker. It opens as a **moveable floating window**: drag its title bar to move it, drag its edges to resize, minimize it to the taskbar, or tile it like any other window. Open it from the **+** menu's **Control panel** item, the desktop / taskbar right-click menu (which does label it **🎛 Control panel**), or the **Open control panel** shortcut (`Ctrl+Alt+p`).
+
+Inside a broker's tab the settings are grouped into **applets** — Desktop, Windows, Input, Terminals, Startup, Access, Mods, Advanced — so the panel opens on a grid of captioned icons rather than one long scroll, and you pick a topic first. A filter box above the grid finds a setting by name, and a **Show everything** toggle drops back to the flat list. See [[Getting-Started]] for what each applet holds.
+
+Like the file manager and the task manager, the Control Panel is **ephemeral**: it edits settings that persist on their own (per-browser, or per-host via the broker), so the window itself has nothing to save — closing it just dismisses it, and it has no *Delete*. See [[Getting-Started]] for what the settings cover.
 
 ## Closing, terminating, and deleting
 
@@ -52,6 +71,6 @@ How a window goes away depends on its type:
 
 - **Close** is soft, but what it preserves varies. A terminal's shell keeps running so you can reattach later. A non-empty sticky note is retained and reopens from **Closed notes** in the **+** menu (an empty note is discarded). A text editor's content lives in a file on the host, so closing it (after the save prompt) leaves your file intact. A file manager, the task manager, and the Control Panel/help are ephemeral — closing them just dismisses them.
 - **Terminate** (terminals only) hard-kills the shell process tree.
-- **Delete** (on note, editor, and file-manager windows — not the task manager, Control Panel, or help — shown as *Delete note* / *Delete file*) permanently discards that window and its stored document.
+- **Delete** (on note and editor windows — not the file manager, task manager, Control Panel, or help — shown as *Delete note* / *Delete file*) permanently discards that window and its stored document.
 
 These actions live on the title-bar right-click menu. For the full semantics — plus minimize, pin, recolor, rename, and arrange-all — see [[Floating-Window-Controls]].

@@ -17,11 +17,9 @@ A few rules apply everywhere:
 | Empty desktop / strip | Right-click the background (or empty taskbar) | [[Floating-Window-Controls]], [[Workspaces]] |
 | Launch (+) button | Right-click the `+` button | [[Taskbar]], [[Window-Types]] |
 
-## Surfaces
+## Window title bar
 
-### Window title bar
-
-Right-click a window's title bar. The menu adapts to whether the window is **tiled** or **floating**, and to whether it's a terminal or an app window (note, editor, file manager, task manager).
+Right-click a window's title bar. The menu adapts to whether the window is **tiled** or **floating**, and to whether it's a terminal or an app window (note, editor, file manager, task manager, Control Panel, help).
 
 **When the window is tiled:**
 
@@ -52,13 +50,13 @@ Tabbing, splitting, and stacking are all explained on [[Arranging-Windows]]; the
 - **Minimize** / **Restore** — hide the window to the taskbar, or bring it back.
 - **Close** — soft close. A terminal's shell keeps running; a non-empty sticky note reopens from *Closed notes* in the **+** menu; a text editor keeps its file on the host (with a save prompt for unsaved changes); a file manager / task manager just closes.
 - **Terminate** (terminals only) — hard-kill the shell process tree (asks to confirm).
-- **Delete note** / **Delete file** (note, editor, and file-manager windows — not the task manager, Control Panel, or help) — permanently discard that window and its stored document (asks to confirm).
+- **Delete note** / **Delete file** (note and editor windows — not the file manager, task manager, Control Panel, or help) — permanently discard that window and its stored document (asks to confirm).
 
 Close, terminate, delete, and pinning are detailed on [[Floating-Window-Controls]].
 
 > **Color and rename** aren't on this right-click menu. Recolor a window from the **color button** in its title bar (palette, custom, and recents), and **double-click** an app window's title to rename it — both covered on [[Floating-Window-Controls]].
 
-### Tab strip
+## Tab strip
 
 When windows are stacked as tabs in one tile, the tile shows a tab strip. The strip's `⊟` button untabs it:
 
@@ -67,7 +65,7 @@ When windows are stacked as tabs in one tile, the tile shows a tab strip. The st
 
 Click any tab to switch to that window. Tabs and untabbing are explained on [[Arranging-Windows]].
 
-### Taskbar item
+## Taskbar item
 
 Each open window has a taskbar button. Left-click focuses and raises it (or restores it if minimized). Right-click for per-window actions:
 
@@ -78,7 +76,7 @@ Each open window has a taskbar button. Left-click focuses and raises it (or rest
 
 To send a window to another workspace, use its **title-bar** menu (above). The taskbar is covered on [[Taskbar]].
 
-### Pager dot
+## Pager dot
 
 Right-click a workspace dot at the bottom of the taskbar:
 
@@ -87,9 +85,9 @@ Right-click a workspace dot at the bottom of the taskbar:
 - **Show names** / **Show numbers** — choose whether the dots display workspace names or numbers.
 - **New workspace** — append a fresh, empty workspace.
 
-Workspaces and the pager are covered on [[Workspaces]].
+Workspaces and the pager are covered on [[Workspaces]]. This whole menu comes from the Workspaces mod — with it disabled there are no pager dots to right-click. Hiding the pager (Control Panel → Windows → Workspaces) removes the dots too, but rename and remove are on the empty desktop / taskbar menu below as well, so they survive that. Disabling the mod takes both menus away together.
 
-### Empty desktop / strip
+## Empty desktop / strip
 
 Right-click the desktop background (or an empty part of the taskbar). The menu depends on the window mode.
 
@@ -101,22 +99,26 @@ Right-click the desktop background (or an empty part of the taskbar). The menu d
 - **Tile H + V**
 - **Lock Size** / **Unlock Size** — snap every floating window to the default size and hide the resize handles, or restore free resizing.
 - **Minimize All Windows**
-- **Undo &lt;action&gt;** — appears after an arrange, to reverse the most recent one (single-level).
 
-**In tiling mode** — a workspace switcher:
+**Both modes** then show the workspace block:
 
-- A row per workspace, showing its name and column count (the `✓` marks the active one); click to jump to it.
+- A row per workspace, showing its name and a count of what it holds — columns in tiling mode, floating windows in floating mode (the `✓` marks the active one); click to jump to it.
 - **New workspace** — append a fresh, empty workspace.
+- **Rename &lt;workspace&gt;…** — rename the workspace you are on.
+- **Remove &lt;workspace&gt;** — delete the workspace you are on (disabled when only one remains).
 
-Both modes also offer **🎛 Control panel**. The arrange and lock-size actions are covered on [[Floating-Window-Controls]]; the workspace list on [[Workspaces]].
+Both modes then offer **🎛 Control panel** — this menu does still use the emoji. **Undo &lt;action&gt;** comes after it, as the **last** item in the menu, appearing in floating mode once there is an arrange to reverse (single-level). The arrange and lock-size actions are covered on [[Floating-Window-Controls]]; the workspace block on [[Workspaces]] — it comes from the Workspaces mod, so with that disabled the tiling menu is just **Control panel**.
 
-### Launch (+) button
+Because this menu also opens from an empty part of the **taskbar**, it is the one workspace surface that is always reachable — no window can cover it — which is what makes hiding the pager safe.
 
-Left-click the `+` to launch the local broker's default terminal. Right-click it for the full launch menu:
+## Launch (+) button
 
-- **Terminal profiles** — each launchable profile for the host (the default is marked `(default)`). With more than one host, profiles are grouped under per-host headers.
+Left-click the `+` to launch the default host's default terminal — the local broker unless you've picked another default in Control Panel → Hosts (see [[Hosts-and-Multi-Browser]]). Right-click it for the full launch menu:
+
+- **Broker status rows** — one per attached broker: a state dot and label doing what the taskbar chip does (log in, take over the lease, or hide/show that broker's windows — the hide toggle keeps the menu open). See [[Hosts-and-Multi-Browser]].
+- **Terminal profiles** — each launchable profile for the host (the default is marked `(default)`), listed under its broker's status row.
 - **Open in folder…** — a directory picker (per host) that starts the host's default profile rooted at the folder you choose.
-- **App windows** — **📝 Sticky note**, **📄 Text editor**, **🗂 File manager**, **🧰 Task manager**, **🎛 Control panel**, and **❓ Help**. See [[Window-Types]].
+- **App windows** — in registration order: **Control panel**, **Help**, **Task manager**, **File manager**, **Text editor**, **Sticky note**, **Scratchpad**, **Session recorder**. Each carries a small SVG icon, not an emoji. Mods that ship off by default add their own rows once enabled, **Clipboard** and **AI status** among them. See [[Window-Types]].
 - **Closed notes** — at the bottom, any non-empty sticky note you've closed; click one to reopen it.
 
 The launch button and start-button label are covered on [[Taskbar]].
