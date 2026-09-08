@@ -14,6 +14,8 @@ The **Color scheme** setting (Control Panel → Desktop) picks the desktop's chr
 
 Picking a scheme applies immediately and repaints the background pattern (below) in the new colors too, since the pattern is drawn from the scheme's own tones.
 
+Night (dark) is the desktop's own built-in look rather than something the mod paints over it — so picking Night, and disabling the Color scheme mod altogether, both land on exactly the same desktop. Either way the change is immediate; nothing waits for a reload.
+
 ## Background pattern
 
 The **Background pattern** setting (Control Panel → Desktop) paints a pattern on the desktop, behind the tiling strip and any floating windows. It ships enabled by default, set to **None**.
@@ -43,7 +45,7 @@ The offered fonts are:
 - Courier New
 - System monospace
 
-Picking a font applies immediately to every open terminal window, and to every terminal you open afterward — no reload needed. A font you pick but don't have installed simply falls back to the default. If you later disable the mod, terminals return to the built-in default font.
+Picking a font applies immediately to every open terminal window, and to every terminal you open afterward — no reload needed. (The letters change at once; the grid of rows and columns is re-measured a moment afterwards, once the far end confirms the new size.) A font you pick but don't have installed simply falls back to the default. If you later disable the mod, terminals return to the built-in default font — or to another installed font mod's font, if one is also styling them.
 
 ## Related pages
 
