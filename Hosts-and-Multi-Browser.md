@@ -28,20 +28,55 @@ its `broker_config.json` and restart it.
 ```
 
 A host reached that way is fetched through `/peer/b/` on the broker that
-served the page, so the phone dials only that broker. (The host list does
-not have a control to mark a host this way yet; it comes with a later
-release.) You still need the other
+served the page, so the phone dials only that broker. You choose it per
+host: in **Control Panel → Hosts**, a remote host's row has a menu,
+**direct** or **from server · b** (one entry per peer this broker
+publishes; the one at the host's own address comes first, marked
+"(same address)"). The menu appears once this broker can relay, and a host
+already reached this way always keeps **direct** as its way back. Switching
+keeps the host's id, label and colour, and its open terminals reconnect the
+new way at once. A switch that would give the list two entries for the same
+way in — two direct hosts at one address, or two hosts through one peer — is
+refused with **host already configured**, as adding one would be. You still need the other
 broker's password: it is sent along with this broker's own, and this broker
 never saves it (opening a terminal holds it in memory for at most 30
 seconds, until that terminal connects). It is tied to the address the operator configured — if the
 operator points `b` somewhere else, the password is forgotten and you are
-asked again. If this broker cannot relay (no peers, no `proxy` extra, or an
+asked again. A switch keeps the password only when it was entered for the
+very address the host is reached at afterwards (a direct
+`https://box.example.com` and a peer published as `https://box.example.com`)
+**and** that address is a full DNS name. Any other switch asks again: every
+IP address (`127.0.0.1`, `192.168.1.5`, `[::1]`, …), every one-word name
+(`localhost`, `nas`, …) and every name ending in `.local`, `.lan`,
+`.internal`, `.home.arpa`, `.localdomain` or `.localhost` — your browser and
+this broker may each reach a different machine by it. A switch also drops that host's clipboard (OSC 52)
+permission: grant it again on the host's tab.
+
+A host reached this way says **(via this broker)** on its row, in the status
+chip's tooltip and on its password prompt. Its per-host settings (default
+profile, tiling, start folder) are the defaults, because this broker never
+relays `/state`; they stay on the other broker and come back when the host
+is switched back to direct. Editing its row changes only the label and the
+password — the address belongs to this broker's `peers`. A host that was
+reached through this broker when the page loaded, and is then switched back
+to direct, says so on its row: its terminals reconnect directly, and if
+they do not, reload the page. Today the page's connection policy only
+reports (#190); once it is enforced, a host switched back this way needs
+that reload before the page may reach its address. If it is **this** broker's password that is wrong, this broker's
+own login opens, never the other host's. If this broker cannot relay (no peers, no `proxy` extra, or an
 older build) the host says **this broker cannot proxy** and nothing is
 dialed — it never quietly falls back to connecting directly.
 
 To let agents use the other broker's MCP interface through this one as well,
 the operator adds `"mcp": true` to that peer; the agent then uses
-`http://<this broker>/peer/b` with the **other** broker's MCP token.
+`http://<this broker>/peer/b` with the **other** broker's MCP token. Add
+`"peer_origin": "http://100.64.0.2:4445"` (the address this broker's
+`peers` names; a value that is not a plain origin, surrounding spaces
+included, is refused when the MCP server starts, never trimmed) to that
+host's entry in `BROWSERLAND_MCP_HOSTS`, and this broker refuses the call
+(409 `peer_origin_changed`) instead of passing the
+token on if the operator later points `b` elsewhere; without it, re-pointing
+`b` re-points that token too.
 
 Its terminals open through the same prefix: each window's connection first
 takes a one-time ticket from this broker, so no password ever appears in a
