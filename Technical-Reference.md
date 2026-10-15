@@ -55,7 +55,7 @@ Linux:
 ```
 python -m webterm.agent [opts] [--] command...
   --broker-url URL     $BROWSERLAND_BROKER_URL > flag > ws://127.0.0.1:4445/browserland
-  --auth-token TOK     $WEB_TERMINAL_TOKEN; appended as ?token= (REQUIRED
+  --auth-token TOK     flag > $WEB_TERMINAL_TOKEN; appended as ?token= (REQUIRED
                        for every broker since #142, loopback included)
   --cols/--rows        initial PTY size (default 80x24)
   --title T            initial title (default: command basename)
@@ -63,6 +63,11 @@ python -m webterm.agent [opts] [--] command...
   --ring-bytes N       snapshot ring cap (default 262144)
   --snapshot-mode raw|pyte
   --cwd DIR
+  --profile NAME       launch-profile name, echoed in the hello so the UI can
+                       pick that profile's colour (#115)
+  --pty-backend auto|conpty|winpty
+                       Windows only (see the backend row above, #25);
+                       ignored on POSIX
 ```
 
 The agent's exit code is the child's exit code. While the broker is down
@@ -125,8 +130,10 @@ see `broker_config.example.json`): `auth_token`, plus `agent.profiles` for
 `/launch`. **Profiles only** — `/launch` accepts
 `{"profile": "cmd", "cols": 120, "rows": 32, "title": "..."}` and never a
 client-supplied command/cwd/env. Responses: `200` registered, `202` spawned
-but no hello within 10 s, `400` unknown profile, `401`/`403` auth, `429`
-too many pending, `500` agent exited early.
+but no hello within 10 s, `400` unknown profile (or a bad body), `401`
+`auth_required`, `503` `restarting` while the broker quiesces, `403`
+`terminals_disabled` on a `terminals: false` broker (#253, checked before the
+body is parsed), `429` too many pending, `500` agent exited early.
 
 **`GET /update/check?refresh=1`** re-asks GitHub through the daily cache; the 30-minute poll never sets it, and only a literal `1` counts. Because a forced refresh bypasses the TTL it bypasses the quota strategy with it, so the broker floors it at one per 60 s and caps it at six per rolling hour, leaving most of GitHub's 60/hour-per-source-IP for everything else on that machine. An active rate-limit negative cache outranks the button entirely — the reset GitHub named in a header is honoured, not clicked through. Admission is decided and reserved **inside** the same lock the fetch holds (checking before the lock would let a queue of requests each pre-authorise themselves and then fetch in turn), and attempts are stamped before the request goes out, since a failed fetch spends the same quota as a successful one. A refresh that finds a newer publish than the one it queued behind **coalesces** rather than re-asking, tracked by a publish serial read before the lock. A refused refresh answers `200` with the cached result plus `refreshed: false` and `refresh_refused: {reason, retry_after_s}` — never an error, and never a bare `200` a client could render as "just checked".
 
@@ -148,7 +155,7 @@ Failures are reported **accumulating every reason** — the UI shows all unmet p
 
 **The broker that was running the old code exits and is replaced.** A rollback is automatic: if the new broker never comes up (supervisor restarts it, but it exits again before a worker-ready timeout), the supervisor automatically reverts to the recorded prior commit sha (held in `deploy.journal` beside the checkout). The outcome (`rolled-back`, `deploy-failed`, etc.) rides in the next check response under `last_deploy.outcome`, visible to the operator.
 
-**Agents survive the restart** and reconnect to the new worker, but terminals do not re-execute: they keep running the old code they imported. The UI offers a **Fresh terminal** button to spawn a new one. Agents (AI coding assistants) also survive, but any in-memory state (context, plan, accumulated tokens) is lost — the restart is opaque to them, so they reconnect to an empty board.
+**Agents survive the restart** and reconnect to the new worker, but terminals do not re-execute: they keep running the old code they imported. The update window's **Last update** section offers a **New terminal** button to spawn a new one with the updated code. Agents (AI coding assistants) also survive, but any in-memory state (context, plan, accumulated tokens) is lost — the restart is opaque to them, so they reconnect to an empty board.
 
 The `deploy.journal` records every apply attempt (sha before, sha after, outcome, why it failed if it did) outside the checkout, so `git gc` cannot erase it. Rollback success is proved by a changed `bootId` (reported in `/info`); rollback failure is kept as `rollback-impossible` and requires manual repair.
 
@@ -357,7 +364,7 @@ token-gated instead.
 
 ### Multiple hosts
 
-Control Panel → Hosts lets the UI attach to sessions on additional brokers
+Control Panel → Browser → Hosts lets the UI attach to sessions on additional brokers
 (e.g. a WSL box over Tailscale). By default the **browser connects
 directly** to each host (cross-origin `fetch /sessions` + `ws://host/ws`);
 a host can instead be reached **through this broker** (below). Hosts and
@@ -370,12 +377,15 @@ direct host:
   a loopback bind fronted by `tailscale serve` / an https reverse proxy.
   Setting `auth_token` explicitly is worth it across a fleet so every host
   shares one password instead of a per-machine minted value;
-* **both brokers must run this webterm version** — a pre-CORS remote reads
-  as a red "down" broker even when it's running;
+* keep every broker on the same webterm version — there is no version gate
+  (`Access-Control-Allow-Origin: *` on every response), but an older direct
+  remote refuses a preflight for any header its build doesn't list, and it
+  lacks newer routes and fields; a from-server host is same-origin and needs
+  no CORS;
 * one scheme for the whole fleet — an https page fetching an http remote
   is blocked as mixed content, so cockpit + hosts must be all-https
   (preferred: unlocks secure-context features like clipboard image paste)
-  or all-plain-http (see SETUP.md → Multiple machines over Tailscale).
+  or all-plain-http (see [[Setup-and-Onboarding#multiple-machines-over-tailscale]]).
 
 A single broker's status chip is shown in the taskbar by default, even
 healthy and local. Since the per-broker actions moved onto the (+)
@@ -431,7 +441,7 @@ operator names each peer in `broker_config.json`:
   peers **and** the proxy extra).
 * **The `proxy` extra.** The upstream clients are `httpx` and `websockets`
   15 or later (its asyncio client, for the [sockets](#sockets)), installed by
-  `pip install webterm[proxy]`; core stays `websockets` 12 or later +
+  `pip install -e ".[proxy]"` from the checkout; core stays `websockets` 12 or later +
   `sanic`. One check covers HTTP and sockets: a broker that names peers
   without both logs one line naming what is missing
   (`peer proxy unavailable: install webterm[proxy]: websockets 13.1 < 15; …`)
@@ -902,7 +912,7 @@ up the contract:
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/mcp/info` | feature flags (`allow_launch`, `terminals` #253, `default_mode`, `"admin": <bool>` #245, `"window_edit": true` #243, `"allow_desktop": <bool>` #244) |
+| GET | `/mcp/info` | feature flags (`allow_launch`, `terminals` #253, `default_mode`, `"admin": <bool>` #245, `"window_edit": true` #243, `"allow_desktop": <bool>` #244), the broker `version` and the declared `scope` echoed back (#230) |
 | GET | `/mcp/terminals` | list MCP-visible terminals |
 | POST | `/mcp/read` | render a terminal's screen as plain text |
 | POST | `/mcp/input` | type into a terminal (`readwrite` only) |
@@ -927,7 +937,7 @@ missing every `/mcp/*` request is **403 `{"error":"mcp_disabled"}`**.
 
 Get a token any of three ways (precedence **env > sidecar > config seed**):
 
-* **Control Panel → MCP access → *Generate*** — mints a `token_urlsafe(32)`
+* **Control Panel → Access → MCP access → *Generate*** — mints a `token_urlsafe(32)`
   secret and persists it to the sidecar (below). The normal path.
 * config `mcp_token` — a seed value in `broker_config.json`.
 * env **`WEB_TERMINAL_MCP_TOKEN`** — **pins** the token over both of the above,
@@ -958,7 +968,7 @@ otherwise the broker-wide `default_mode`:
 | `readwrite` | read **and** `/mcp/input` |
 
 * **`default_mode`** (global, default `off`) — applies to every window without an
-  override; change it live in Control Panel → MCP access or `POST /mcp/config`.
+  override; change it live in Control Panel → Access → MCP access or `POST /mcp/config`.
 * **per-window override** — set from the window title-bar **MCP access** menu or
   `POST /session/mcp`, where `"mode": null` clears it so the window inherits
   `default_mode` again. **Durable**: it is stored with the window's scope in
@@ -1011,7 +1021,7 @@ a scoped host it reads `/mcp/info`, and it refuses every call to that host with
 ### The MCP admin credential (`X-Browserland-Mcp-Admin`) — #245
 
 One designated agent can manage the whole MCP surface on the owner's behalf.
-Admin is **its own secret** — `mcp_admin_token`, minted in Control Panel → MCP
+Admin is **its own secret** — `mcp_admin_token`, minted in Control Panel → Access → MCP
 access (generate = mint/rotate, clear = remove), pinnable with env
 **`WEB_TERMINAL_MCP_ADMIN_TOKEN`** (same rules as the token pin: env wins, the
 value never reaches disk, UI edits are disabled) — and it is **unset by
@@ -1055,7 +1065,7 @@ visibility and reach, and only tags the admin's own launches.
 
 ### Desktop relay (#244)
 
-`allow_desktop` (Control Panel → MCP access, `POST /mcp/config`, or an
+`allow_desktop` (Control Panel → Access → MCP access, `POST /mcp/config`, or an
 admin's `POST /mcp/knobs`; default **off**) is the master switch for the whole
 desktop relay — window arranging *and* workspace management, admin included.
 `GET /mcp/info` advertises it as `"allow_desktop": true|false`. The two routes
@@ -1158,7 +1168,7 @@ effective mode to permit them.
 
 **`GET /mcp/info`** →
 `{"ok":true,"allow_launch":false,"terminals":true,"default_mode":"off","version":"0.8.0+ba4b62e",
-"scope":null,"admin":false}`.
+"scope":null,"admin":false,"window_edit":true,"allow_desktop":false}`.
 `terminals` (#253) is `false` on a broker that hosts no terminals: every launch
 is refused with `terminals_disabled` whatever `allow_launch` says. Absent from an
 older broker, which launches.
@@ -1721,8 +1731,11 @@ curl -s -X POST $B/mcp/launch -H "Authorization: Bearer $TOK" \
 A ready-to-run MCP server lives in [`webterm/mcptool/`](../webterm/mcptool/) — a
 thin stdio wrapper that maps each endpoint above to an MCP tool (`mcp_info`,
 `list_terminals`, `list_profiles`, `read_screen`, `send_input`, `send_keys`,
-`set_pace`, `reset_terminal`, `flush_input`, `launch_terminal`). It connects to
-the broker over HTTP and authenticates with the MCP token.
+`set_pace`, `reset_terminal`, `flush_input`, `launch_terminal`, `set_window`
+(#243), `get_desktop` and `arrange_window` (#244), plus `set_mcp_knobs` and
+`workspaces`, which are registered only when a host's `/mcp/info` answers
+`admin: true` (#245)). It connects to the broker over HTTP and authenticates
+with the MCP token.
 
 ```bash
 pip install -e ".[mcp]"                      # needs Python >=3.10 (the mcp SDK)

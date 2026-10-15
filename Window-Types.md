@@ -1,10 +1,10 @@
-Browserland's desktop holds several kinds of windows, all opened from the launch (**+**) button on the taskbar: a **terminal**, a **sticky note**, a **CodeMirror text editor**, a **file manager**, a **task manager**, a **Scratchpad**, and the **Control Panel**. (The in-app **help** guide opens the same way — see [[Getting-Started]].) This page explains what each one is for and how it behaves.
+Browserland's desktop holds several kinds of windows, all opened from the launch (**+**) button on the taskbar: a **terminal**, a **sticky note**, a **CodeMirror text editor**, a **file manager**, a **task manager**, a **Scratchpad**, the **Session recorder**, and the **Control Panel**. (The in-app **help** guide opens the same way — see [[Getting-Started]].) This page explains what each one is for and how it behaves.
 
 ## Opening windows from the + menu
 
 The **+** button at the left of the taskbar is how you create windows:
 
-- **Left-click +** to launch a terminal on your **default host** — the local broker unless you pick another in Control Panel → Hosts.
+- **Left-click +** to launch a terminal on your **default host** — the local broker unless you pick another in Control Panel → Browser → Hosts.
 - **Right-click +** for the full profile / app menu. Alongside the terminal profiles (grouped per broker when you have more than one host), it lists the app windows:
 
 The items appear in this order, which is the order the window kinds register in — not
@@ -36,7 +36,8 @@ Each terminal title bar carries a per-window **robot button** that sets that win
 Two more chips can appear in a terminal's title bar, both ambient — neither is a button:
 
 - a **git branch badge** showing the branch that terminal's working directory is on, with a
-  marker when the tree is dirty (from the Git mod);
+  marker when the tree is dirty (from the **Git status** mod, which ships **off** — enable it
+  under Control Panel → Mods);
 - a **🖱 mouse-mode chip**, shown for exactly as long as a full-screen program owns the mouse
   (`lazygit`, `btop`, `mc`). Its tooltip carries the escape gesture. It comes from the Mouse mode
   chip mod, which ships **enabled** — see [[Keyboard-Shortcuts]].
@@ -60,7 +61,7 @@ A few things worth knowing:
 - Mods run in the popped-out window as on the desktop, except **Workspaces** (there is no desktop to organize there).
 - Ownership is tracked with a browser lock, which needs an https or localhost page (the [[recommended setup|Hosts-and-Multi-Browser]]). On a plain-http page that is not localhost the feature is unavailable and says so, because nothing there can promise that only one window is typing into the shell.
 
-A new terminal from `Ctrl+Alt+Enter` always runs on the **local broker**; a left-click on the **+** button launches on your **default host** — the local broker unless changed in Control Panel → Hosts. To start one on a specific host, pick its profile from the right-click **+** menu. See [[Hosts-and-Multi-Browser]] for adding hosts and setting the default.
+A new terminal from `Ctrl+Alt+Enter` always runs on the **local broker**; a left-click on the **+** button launches on your **default host** — the local broker unless changed in Control Panel → Browser → Hosts. To start one on a specific host, pick its profile from the right-click **+** menu. See [[Hosts-and-Multi-Browser]] for adding hosts and setting the default.
 
 **Pasting images**: paste a screenshot (e.g. `Win+Shift+S`) straight into a terminal with `Ctrl+V`, `Alt+V`, or a right-click. The image itself cannot cross into the remote shell's clipboard, so the desktop uploads it to that terminal's broker host and pastes the resulting **file path** instead — AI agents like Claude Code read a pasted image path just like a drag-and-dropped file. Pasted images are kept for a few hours in the host's temp area and swept automatically. If the clipboard carries both text and an image, the text wins. `Alt+V` and right-click image capture need an https (or localhost) page; `Ctrl+V` image paste works everywhere.
 
@@ -96,6 +97,6 @@ How a window goes away depends on its type:
 
 - **Close** is soft, but what it preserves varies. A terminal's shell keeps running so you can reattach later. A non-empty sticky note is retained and reopens from **Closed notes** in the **+** menu (an empty note is discarded). A text editor's content lives in a file on the host, so closing it (after the save prompt) leaves your file intact. A file manager, the task manager, and the Control Panel/help are ephemeral — closing them just dismisses them.
 - **Terminate** (terminals only) hard-kills the shell process tree.
-- **Delete** (on note and editor windows — not the file manager, task manager, Control Panel, or help — shown as *Delete note* / *Delete file*) permanently discards that window and its stored document.
+- **Delete** (on sticky notes, the Scratchpad and the text editor, shown as *Delete note* / *Delete file*) asks to confirm. On a sticky note it discards the note's text, which lives in this browser; on the text editor it closes the editor and discards unsaved text; the file on disk is not touched; on the Scratchpad it only closes the window, and the notes stay on the broker, so reopening the Scratchpad brings them back.
 
 These actions live on the title-bar right-click menu. For the full semantics — plus minimize, pin, recolor, rename, and arrange-all — see [[Floating-Window-Controls]].

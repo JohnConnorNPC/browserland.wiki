@@ -2,15 +2,15 @@ One Browserland desktop can attach to more than one broker at a time, so you can
 
 ## Add a remote host
 
-By default the UI talks to the broker it was served from (`http://127.0.0.1:4445/`). To attach another broker, open **Control Panel → Hosts** and add it:
+By default the UI talks to the broker it was served from (`http://127.0.0.1:4445/`). To attach another broker, open **Control Panel → Browser → Hosts** and add it:
 
 1. Enter a **label** (how the host appears in the UI).
 2. Enter the broker **URL**.
 3. Enter the broker's **password** — the broker's auth token, which doubles as its browser login. Every broker has one: either the `auth_token` its owner configured, or one it minted for itself on first run. Print it on that machine with `python -m webterm.broker --print-token`.
 
-**Serve remote brokers over https** — the easy way is [`tailscale serve`](https://tailscale.com/kb/1312/serve) on each machine (real TLS inside your tailnet, no certificates to manage, the broker stays bound to loopback), or any https reverse proxy of your own. Two reasons: a browser blocks an **https page from talking to an http host** (mixed content), so the cockpit page and every added host must share one scheme — all https or all plain http, never a mix; and only an https (or localhost) page is a *secure context*, which clipboard **image paste** into a terminal (`Alt+V` / right-click) requires. All-plain-http over a trusted tailnet works too, minus those features.
+**Serve remote brokers over https** — the easy way is [`tailscale serve`](https://tailscale.com/kb/1312/serve) on each machine (real TLS inside your tailnet, no certificates to manage, the broker stays bound to loopback), or any https reverse proxy of your own. Two reasons: a browser blocks an **https page from talking to an http host** (mixed content), so the cockpit page and every host it dials **directly** must share one scheme — all https or all plain http, never a mix (a host reached **through this broker**, below, rides this page's own origin, so it is exempt); and only an https (or localhost) page is a *secure context*, which clipboard **image paste** into a terminal (`Alt+V` / right-click) requires. All-plain-http over a trusted tailnet works too, minus those features.
 
-Each host you add gets its own settings tab in the Control Panel. Settings like window mode, drag hold delay, MCP, keyboard shortcuts, the default terminal profile, and the default start path are stored **per host**, so they can differ from broker to broker. A separate set of **browser-global** settings (theme and background, terminal font, the start-button label, restore-on-refresh, when the broker status chip shows, the taskbar workspace filter, whether the workspace pager shows, and the clock chip's time zone) belong to the browser you are sitting at and are shared across every host. For more on opening the Control Panel and the rest of its tabs, see [[Getting-Started]].
+Each host you add gets its own settings tab in the Control Panel. Settings like window mode, drag hold delay, MCP, keyboard shortcuts, the default terminal profile, and the default start path are stored **per host**, so they can differ from broker to broker. A separate set of **browser-global** settings (theme and background, terminal font, the start-button label, restore-on-refresh, when the broker status chip shows, the taskbar workspace filter, whether the workspace pager shows, and the clock chip's time zone) are set from the local broker's tab and apply to every browser viewing this broker: they are saved with the broker that serves the page (its /state), not per host. For more on opening the Control Panel and the rest of its tabs, see [[Getting-Started]].
 
 One per-host setting is stored differently from all the others: **Clipboard (OSC 52)**, which decides whether programs running on that host may set your clipboard. It is off by default, it is authorised for one host at a time, and unlike every setting above it, it is kept in **your browser only** and never written to the broker. The reason is that it is precisely the switch that grants a broker access to the computer you are sitting at, so a copy of it living on that broker would let the broker turn it on for itself. Trusting your own laptop's broker therefore does not extend to a remote box you attached to, and enabling it in one browser does not enable it in another. See [[Keyboard-Shortcuts]] for what a program can and cannot do once it is on.
 
@@ -21,7 +21,10 @@ The password you enter is the broker's browser-login token. The bearer token AI 
 Sometimes the browser can reach only one broker — the public one — while the
 others sit on its LAN or tailnet, or speak plain http to an https page. The
 operator of that broker can let it **relay** to them: add a `peers` entry to
-its `broker_config.json` and restart it.
+its `broker_config.json`, install the proxy extra on that broker
+(`pip install -e ".[proxy]"` — `httpx` and `websockets` 15+; the other
+broker needs nothing), and restart it. A malformed `peers` entry stops the
+broker at startup with one line naming it.
 
 ```json
 "peers": {"b": {"origin": "http://100.64.0.2:4445"}}
@@ -29,7 +32,7 @@ its `broker_config.json` and restart it.
 
 A host reached that way is fetched through `/peer/b/` on the broker that
 served the page, so the phone dials only that broker. You choose it per
-host: in **Control Panel → Hosts**, a remote host's row has a menu,
+host: in **Control Panel → Browser → Hosts**, a remote host's row has a menu,
 **direct** or **from server · b** (one entry per peer this broker
 publishes; the one at the host's own address comes first, marked
 "(same address)"). The menu appears once this broker can relay, and a host
@@ -53,10 +56,14 @@ this broker may each reach a different machine by it. A switch also drops that h
 permission: grant it again on the host's tab.
 
 A host reached this way says **(via this broker)** on its row, in the status
-chip's tooltip and on its password prompt. Its per-host settings (default
-profile, tiling, start folder) are the defaults, because this broker never
-relays `/state`; they stay on the other broker and come back when the host
-is switched back to direct. Editing its row changes only the label and the
+chip's tooltip and on its password prompt. It has no settings of its own here,
+because this broker never relays `/state`: its tab says *settings are not
+available for a host reached through this broker*. Its per-host settings
+(launch profiles, MCP access, keybindings, start path) can only be changed
+from that broker's own page, or from a browser that adds it directly; they
+stay on the other broker and come back when the host is switched back to
+direct. The browser-local controls on its tab, such as Clipboard (OSC 52),
+still work. Editing its row changes only the label and the
 password — the address belongs to this broker's `peers`. A host that was
 reached through this broker when the page loaded, and is then switched back
 to direct, says so on its row: its terminals reconnect directly, and if
@@ -76,7 +83,9 @@ included, is refused when the MCP server starts, never trimmed) to that
 host's entry in `BROWSERLAND_MCP_HOSTS`, and this broker refuses the call
 (409 `peer_origin_changed`) instead of passing the
 token on if the operator later points `b` elsewhere; without it, re-pointing
-`b` re-points that token too.
+`b` re-points that token too. That host entry's `scope` and `admin_token` are
+the other broker's, passed through unchanged; this broker's own MCP token,
+scopes and admin credential play no part.
 
 Its terminals open through the same prefix: each window's connection first
 takes a one-time ticket from this broker, so no password ever appears in a
@@ -87,7 +96,7 @@ See [[Technical-Reference#peer-proxy-252]] for the routes, the headers and every
 
 ## Sharing your broker list
 
-Your host list normally lives only in the browser you added it in: open the desktop from a different browser and you start with an empty list, and clearing local storage to fix a UI glitch also wipes your remote brokers. The optional **Broker registry** fixes that by storing a copy of the list on a broker, so you can pull it back somewhere else. It is a convenience layer, not a change to how connections work — your host list stays browser-local and remains the source of truth, and the registry only stores the list. A registry row can never make a host one that is reached through a broker (see below); that is set in this browser only.
+Your host list normally lives only in the browser you added it in: open the desktop from a different browser and you start with an empty list, and clearing local storage to fix a UI glitch also wipes your remote brokers. The optional **Broker registry** fixes that by storing a copy of the list on a broker, so you can pull it back somewhere else. It is a convenience layer, not a change to how connections work — your host list stays browser-local and remains the source of truth, and the registry only stores the list. A registry row can never make a host one that is reached through a broker (see [Reaching a broker through this one](#reaching-a-broker-through-this-one), above); that is set in this browser only.
 
 Find it in **Control Panel → Browser → Broker registry**, just below the Hosts list.
 
@@ -98,7 +107,7 @@ Find it in **Control Panel → Browser → Broker registry**, just below the Hos
 
 ## Mods on a broker
 
-Which mods run is normally **your browser's** choice: **Control Panel → this broker → Mods** lists everything installed and you tick what you want. The pane also does more than tick boxes now: **Install a mod…** and **Uninstall**, a badge marking each row shipped or installed, and a preview of an install with its advisory warnings — see [[Installing-Mods]]. The enable choice itself and that choice stays in the browser you made it in. On a setup with several brokers that means the same decision has to be made again in every browser you sit at.
+Which mods run is normally **your browser's** choice: **Control Panel → this broker → Mods** lists everything installed and you tick what you want. The pane also does more than tick boxes now: **Install a mod…** and **Uninstall**, a badge marking each row shipped or installed, and a preview of an install with its advisory warnings — see [[Installing-Mods]]. The enable choice itself stays in the browser you made it in. On a setup with several brokers that means the same decision has to be made again in every browser you sit at.
 
 Each host tab therefore also has a **Mods on this broker** section — including the tab of a *remote* broker. It lists the mods **that** broker serves, each with three states:
 
@@ -147,7 +156,7 @@ One limit worth knowing: only settings owned by a mod that is **on** in this bro
 
 ## Default color per host
 
-Each host — including the local **this broker** — can carry an optional **default terminal color**. Set it in **Control Panel → Hosts** with the color dot on that host's row (the same swatch picker used in a window's title bar). When set, every **new** terminal launched on that host starts in that color instead of the automatic palette pick, so you can tell at a glance which broker a window belongs to. The host's status chip also gets a thicker border in that color.
+Each host — including the local **this broker** — can carry an optional **default terminal color**. Set it in **Control Panel → Browser → Hosts** with the color dot on that host's row (the same swatch picker used in a window's title bar). When set, every **new** terminal launched on that host starts in that color instead of the automatic palette pick, so you can tell at a glance which broker a window belongs to. The host's status chip also gets a thicker border in that color.
 
 The default is only a *starting* color: recoloring an individual window with its own title-bar picker still wins and sticks, and clearing the host default (the **✕** next to the dot) reverts new terminals to the automatic per-window colors. Like a host's password, the default color is stored in this browser only and is not shared with your other browsers.
 
@@ -159,9 +168,9 @@ The profile color sits between the per-window and per-host colors in the order o
 
 ## Default host for the START (+) button
 
-A quick-launch of the START (**+**) button — a plain left-click by default — launches a terminal on your **default host**, using that host's own default terminal profile. Pick which host that is in **Control Panel → Hosts** with the **Default** button on that host's row; the current default is marked with a **default** badge and its own button is disabled. The local **this broker** is selectable too and is the default when you have not chosen one — so leaving it unset behaves exactly as before. (The button's picker menu still lets you launch on any host regardless of this setting.)
+A quick-launch of the START (**+**) button — a plain left-click by default — launches a terminal on your **default host**, using that host's own default terminal profile. Pick which host that is in **Control Panel → Browser → Hosts** with the **Default** button on that host's row; the current default is marked with a **default** badge and its own button is disabled. The local **this broker** is selectable too and is the default when you have not chosen one — so leaving it unset behaves exactly as before. (The button's picker menu still lets you launch on any host regardless of this setting.)
 
-If the default host — or, with no default chosen, this broker — **hosts no terminals** (`terminals: false`), quick-launch never picks another host for you: it opens a dialog saying why, and you pick a host in the launch menu or set a default here. In the launch menu such a broker's row reads `terminals off — launches nothing here` instead of listing profiles, and its launch profiles cannot be edited from the Control Panel.
+If the default host — or, with no default chosen, this broker — **hosts no terminals** (`terminals: false`), quick-launch never picks another host for you: it opens a dialog saying why, and you pick a host in the launch menu or set a default here. In the launch menu such a broker's row reads `terminals off — launches nothing here` instead of listing profiles, and its launch profiles cannot be edited from the Control Panel. While START would launch nowhere, no row carries the **default** badge.
 
 If you delete the host that was your START default, it falls back to **this broker** automatically, so the button keeps working. When the chosen host needs a password, quick-launching START surfaces its login prompt just like opening the host directly. Note that remote host identities are specific to the browser where you added them, so a non-local START default is only meaningful in that browser; other browsers fall back to launching locally.
 
@@ -180,11 +189,11 @@ With **two or more brokers**, the chips collapse into a single **aggregate badge
 
 A broker **you hid yourself** is not counted and does not color the badge — hiding one is a choice, not a fault, so parking an offline machine no longer leaves the badge permanently red. Its real state is still there in the badge's hover list and on its row in the (+) menu, both of which mark it `— hidden`. If every broker is hidden, the badge drops its state color entirely and just goes struck through.
 
-There, each broker has a **live status row** above its profiles: a state-colored dot (a per-host identity color becomes the dot's fill, with the state as its ring), the host's label, and a state suffix such as `— down` or `— password required`. The row performs the chip's action for its state — an **auth-needed** row opens the login prompt, a **lease** row requests the take-over, and an **ok**/**down** row toggles that broker's windows hidden or shown. The hide toggle **keeps the menu open** (the row goes struck through and gains `— hidden`), so you can sweep several brokers in one visit; hiding masks windows, it never closes them. The same toggle also lives as a **hidden** checkbox on each host's row in **Control Panel → Hosts**.
+There, each broker has a **live status row** above its profiles: a state-colored dot (a per-host identity color becomes the dot's fill, with the state as its ring), the host's label, and a state suffix such as `— down` or `— password required`. The row performs the chip's action for its state — an **auth-needed** row opens the login prompt, a **lease** row requests the take-over, and an **ok**/**down** row toggles that broker's windows hidden or shown. The hide toggle **keeps the menu open** (the row goes struck through and gains `— hidden`), so you can sweep several brokers in one visit; hiding masks windows, it never closes them. The same toggle also lives as a **hidden** checkbox on each host's row in **Control Panel → Browser → Hosts**.
 
 So the status surfaces stay interactive, not just indicators — and every recovery path that used to live on a chip (re-opening a cancelled login, taking back a lease, spotting a down broker) is one badge click away when several brokers are attached.
 
-Because those recovery paths now live on the (+) menu rows rather than on the chip, the chip itself is optional. **Control Panel → Desktop → Broker status chip** offers **Always** (the default), **Only when a broker needs attention** — it appears when a broker goes unreachable, wants a password, or is taken over by another browser, and vanishes again once nothing is wrong — and **Never**. A broker you hid yourself never triggers it. Whichever you pick, the (+) menu rows and the **hidden** checkboxes under Control Panel → Hosts are unchanged, so logging in, taking over and un-hiding stay reachable with no chip at all. See [[Taskbar]].
+Because those recovery paths now live on the (+) menu rows rather than on the chip, the chip itself is optional. **Control Panel → Desktop → Broker status chip** offers **Always** (the default), **Only when a broker needs attention** — it appears when a broker goes unreachable, wants a password, or is taken over by another browser, and vanishes again once nothing is wrong — and **Never**. A broker you hid yourself never triggers it. Whichever you pick, the (+) menu rows and the **hidden** checkboxes under Control Panel → Browser → Hosts are unchanged, so logging in, taking over and un-hiding stay reachable with no chip at all. See [[Taskbar]].
 
 ## Update check chip
 
@@ -196,16 +205,18 @@ Its hidden-broker rule is the **opposite** of the host badge's, on purpose. Abov
 
 The **Update check** window shows an **Update…** button when the broker is behind upstream and update apply is available. Clicking it applies the previewed commit, then restarts the broker to run the new code. Applying an update is **manual-trigger only** — no schedule, no auto-install — and it requires three gates on the broker: checking, applying, and restarting.
 
+Since #205 **every behind broker's row** in the window carries its own **Update…** button, remote rows included. It drives *that* broker's own update: the confirm dialog names it and shows its own commit range, count and compare link and what *its* restart costs its sessions (or says the impact is unknown). A remote row's button is greyed with that broker's own gate words, and a broker too old to accept a remote update says so ("predates remote updates — update that broker by hand").
+
 Each gate is granted from one of two places, and only one at a time owns it. On the same window, two rows do the granting:
 
-- **Enable checking on this broker** grants `update_check_enabled` — turning the update mod on for the first time asks for this automatically, on the broker serving the page.
+- **Enable checking on this broker** grants `update_check_enabled` — ticking the update mod on yourself in Control Panel → Mods asks for this automatically on the broker serving the page, together with the two gates below, for each gate its config does not already own.
 - **Allow this broker to update itself** grants `update_apply_enabled` and `restart_enabled` **together**, since applying without being able to restart would just leave the old code running. **Stop** on this row gives back only those two — checking stays on, so the window keeps reporting what's available.
 
 Either row can instead go **dead and name a config key** — an operator who puts `update_check_enabled`, `update_apply_enabled`, or `restart_enabled` in that broker's `broker_config.json` (`true` or `false`, either way) takes that one gate out of the GUI's hands entirely; only editing the file changes it from then on, and nothing granted from the window can escalate past it. A gate the config hasn't named stays the window's to grant, so a fresh install with no config overrides leaves all three to a human click.
 
 The **Update…** button is unavailable (and greyed with a reason) when one or more gates are still closed, or when the current state does not permit applying — the upstream commit is unreachable, the working tree is dirty, there are local commits to merge, or a dependency has changed. Clicking the button shows a confirm dialog with the commit range, count, and GitHub compare link, plus a preview of what happens to your sessions.
 
-The update fetches from the pinned upstream with an explicit git subprocess and verifies the target before applying. See [[Technical-Reference#update-apply]] for the complete technical details, rollback story, and what happens to sessions when the broker restarts.
+The update fetches from the pinned upstream with an explicit git subprocess and verifies the target before applying. See [[Technical-Reference#update-apply-182-part-2]] for the complete technical details, rollback story, and what happens to sessions when the broker restarts.
 
 ## Restarting this broker
 

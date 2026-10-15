@@ -7,7 +7,7 @@ Breaking changes, what they cost you, and how to recover. Newest first.
 ## The peer proxy needs websockets 15 (#252)
 
 A broker that relays to peers now needs `websockets` 15 or later as well as
-`httpx` (`pip install webterm[proxy]` installs both): with an older
+`httpx` (`pip install -e ".[proxy]"` from the checkout installs both): with an older
 `websockets` its whole `/peer/*` prefix answers 503 `proxy_unavailable`, and
 the startup line names the missing version. Brokers without peers are
 unaffected. See [[Technical-Reference#peer-proxy-252]].
@@ -32,6 +32,29 @@ The new behaviour is opt-in: `terminals: false` (or `--no-terminals`) makes a
 hub refuse new launches with `terminals_disabled`. A node with
 `terminals: false` refuses to start. See
 [[Technical-Reference#broker]].
+
+---
+
+## MCP-launched windows start in `readwrite` (#243)
+
+**What changed.** A window an MCP client launches (`launch_terminal`,
+`POST /mcp/launch`) comes up in the launch's `mode`, or in `readwrite` when it
+passes none — scoped or unscoped alike. An unscoped launch used to inherit the
+broker's `default_mode`. Every launch also mints a launch handle that lets the
+launching agent change that window's scope and mode later (`set_window`,
+`POST /mcp/window`).
+
+**Who is affected.** A broker with `allow_launch` on whose operator relied on
+`default_mode` (say `read`) to cap what agents can do in the terminals they
+launch **unscoped and without a `mode`**: those terminals are now drivable by
+their launcher. Scoped launches already started in `readwrite`. With
+`allow_launch` off (the default) nothing changes.
+
+**What to do.** If launched windows must start read-only, have the agent pass
+`mode: "read"`, or turn `allow_launch` off. Setting the window's mode from its
+robot button only revokes write access after the launch (the window comes up
+drivable first); a browser edit also clears the launch handle, so the agent
+cannot change it back.
 
 ---
 
@@ -85,6 +108,29 @@ the layout. Keep a copy of `webterm_state.json` if you plan to roll back.
 
 ---
 
+## The token travels in an `Authorization` header (#144)
+
+**What changed.** The page sends the broker token as
+`Authorization: Bearer <token>` on every HTTP call, never in the query string.
+Only WebSocket dials (a browser cannot set headers on them) and the first
+`?token=` deep link still carry it in a URL, and the deep link is scrubbed from
+the address bar on load. Cross-origin requests may now need `OPTIONS`
+preflights, which a browser caches; the broker advertises a maximum age of
+86400 seconds (`Access-Control-Max-Age`).
+
+**Who is affected.** Anyone fronting a broker with a reverse proxy that strips
+or rewrites the `Authorization` header, or that does not pass `OPTIONS`
+through: every host behind it then looks like a wrong password, and the login
+overlay keeps coming back. Scripts calling a broker's own routes are
+unaffected — those still accept `?token=` and `?auth=` as well as the header —
+but the `/peer/<id>/…` relay (#252) takes the hub's token in the
+`Authorization` header only.
+
+**What to do.** Make the proxy forward the `Authorization` header unchanged and
+let `OPTIONS` requests through. See [[Technical-Reference#auth-model]].
+
+---
+
 ## A token is required on every connection, including loopback (#142)
 
 **This breaks tokenless installs.** It cannot not break them — the whole point
@@ -117,8 +163,11 @@ There is no loopback exemption and no opt-out.
 The only unauthenticated responses are `GET /` (the token is typed *into* that
 page, and auth is query/header-only with no cookies — gating the document would
 401 every reload, bookmark and new tab forever), `GET /help-corpus.json`, and
-the `OPTIONS` preflights, which carry no credentials by design. `/mcp/*` keeps
-its own separate `mcp_token` realm.
+the `OPTIONS` preflights, which carry no credentials by design — plus two added
+later, `GET /vendor/*` (#143) and `GET /mods/<id>/<gen>/<name>` (#163), which a
+`<script src>` must load before any token exists. `/mcp/*` keeps its own
+separate `mcp_token` realm. See [[Technical-Reference#auth-model]] for the
+current table.
 
 **A fresh install still works with one command.** With nothing configured the
 broker mints its own token into `webterm_token.json` beside its state store and

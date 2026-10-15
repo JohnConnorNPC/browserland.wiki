@@ -1,8 +1,8 @@
-Browserland's look comes from three independent mods: a **color scheme**, a **background pattern**, and the **terminal font**. All three are configured from the [[Control Panel|Getting-Started]]'s **Desktop** applet, and all three are browser-global — they follow the browser you are sitting at, not any one broker, so they stay the same across every host you connect to from here.
+Browserland's look comes from three independent mods: a **color scheme**, a **background pattern**, and the **terminal font**. All three are configured from the [[Control Panel|Getting-Started]]'s **Desktop** applet, and all three apply to every browser viewing this broker: they are saved with the broker that serves the page (its /state), not per host, so they stay the same across every host you connect to from here.
 
 ## Color scheme
 
-The **Color scheme** setting (Control Panel → Desktop) picks the desktop's chrome colors — background, panel and accent tones. It ships enabled by default.
+The **Color scheme** setting (Control Panel → Desktop) picks the desktop's chrome colors — background, panel and accent tones. Terminal contents keep their own colors; the scheme changes only the desktop and window chrome. It ships enabled by default.
 
 | Scheme | Look |
 |---|---|
@@ -33,7 +33,7 @@ The pattern is drawn using the current color scheme's tones, so switching scheme
 
 ## Terminal font
 
-The **Terminal font** setting changes the font every terminal window renders with. Unlike the two settings above, it ships **off by default** as a mod: enable **Terminal font** under **Control Panel → Mods** first (see [[Installing-Mods]]), which takes effect on the **next page load**. Once enabled, its select appears alongside Color scheme and Background pattern in Control Panel → Desktop.
+The **Terminal font** setting changes the font every terminal window renders with. Unlike the two settings above, it ships **off by default** as a mod: enable **Terminal font** under **Control Panel → Mods** first (see [[Installing-Mods]] for the general toggle). It comes up at once, with no reload, and its select appears alongside Color scheme and Background pattern in Control Panel → Desktop.
 
 The offered fonts are:
 
@@ -46,6 +46,10 @@ The offered fonts are:
 - System monospace
 
 Picking a font applies immediately to every open terminal window, and to every terminal you open afterward — no reload needed. (The letters change at once; the grid of rows and columns is re-measured a moment afterwards, once the far end confirms the new size.) A font you pick but don't have installed simply falls back to the default. If you later disable the mod, terminals return to the built-in default font — or to another installed font mod's font, if one is also styling them.
+
+## On a phone
+
+On a screen 520 px wide or less (a phone, or a very narrow window) the clock chip is hidden and title bars drop the window-id badge, the color button and an idle ⏺ record button so titles stay readable; the MCP button, minimize, × and a running record button stay. On touch screens up to 900 px wide the title-bar buttons are larger.
 
 ## Related pages
 

@@ -67,7 +67,7 @@ Sometimes you want one designated agent to manage the whole desktop on your beha
 - **The wire.** The agent sends it as the **`X-Browserland-Mcp-Admin`** header — **in addition to** the normal MCP token, never instead of it (the MCP token still authenticates every call). A credential passed in the URL query string is refused outright, even when the header is also correct, following the same rule as the browser admin token — the broker keeps its own access log off, but a reverse proxy or tunnel in front of it (nginx, `tailscale serve`) or the browser's history may record full URLs, so a token in a query string can leak there: the header is the only accepted channel.
 - **The refusal ladder.** Every `/mcp/*` request is checked in a fixed order: `mcp_disabled` (403), the MCP token (401 `auth_required`), the scope grammar (400 `bad_scope`), and only then the admin header: present but wrong → **403 `admin_required`** (the route and the caller's address are logged, never the header value); absent → a plain non-admin call. An admin-only operation called without admin also answers `403 admin_required`. So a caller without the MCP token cannot even probe whether admin exists.
 - **What an admin can do.** List every window — including `off` windows and windows in other scopes — with each window's raw scope and mode (reads and typing still require the window's own mode, so an admin drives an `off` window by first setting it to `read`/`readwrite`; that change is deliberate and visible in the UI). Set any window's scope and MCP mode (`POST /mcp/window`, no launch handle needed). Arrange windows and manage workspaces when the desktop relay is on (see **Arranging the desktop**). Change the broker-wide knobs `default_mode`, `allow_launch` and `allow_desktop` over MCP (`POST /mcp/knobs`). An admin that also declares a scope keeps all of this: the scope is ignored for visibility and reach, and only tags the windows the admin itself launches.
-- **What an admin can never do.** Change the MCP token, the admin token, or the `enabled` switch — rotating a credential or disabling MCP could lock out every agent, the admin included, so those stay in the browser (the root of trust). An MCP admin also gets none of the browser admin routes (mod install/update/restart): that is a different credential for a different surface.
+- **What an admin can never do.** Change the MCP token, the admin token, or the `enabled` switch — rotating a credential or disabling MCP could lock out every agent, the admin included, so those stay in the browser (the root of trust). An MCP admin also gets none of the browser admin routes (`/mods/install`, `/mods/uninstall`, `/mods/rescan`, `/mods/policy` and `/update/policy`): that is a different credential for a different surface.
 - **The badge.** A window an admin agent launched, or whose scope/mode an admin last set over MCP, shows a small amber **admin** badge beside the scope badge on its taskbar chip, and its tooltip says *Set by an MCP admin agent*. It is provenance, not live control, and any edit you make in the browser (the window's MCP menu) clears it.
 - **In `.mcp.json`.** The MCP server takes a per-host `"admin_token"` (or `--admin-token` / `BROWSERLAND_MCP_ADMIN_TOKEN`), and **Copy .mcp.json** has an **Include the admin token in .mcp.json** checkbox that adds it to the copied file — the checkbox stays off while no admin token exists. At startup the server probes each admin host's `/mcp/info`: the admin-only tools are hidden unless the broker answers `admin: true`, and per host they refuse locally rather than send a doomed request. If you rotate the token in the Control Panel, a running server's calls fail loudly with the remedy (refresh its config and restart it) — never silently.
 - **Known limit.** An agent running as the same OS user as the admin agent can read the admin agent's `.mcp.json`, and with it the admin token. The admin token separates *well-behaved* agents; it is not a sandbox.
@@ -101,7 +101,7 @@ An MCP client sees these tools, each mapping to a broker endpoint:
 
 | Tool | What it does |
 |---|---|
-| `mcp_info(host?)` | Reports feature flags (`allow_launch`, `default_mode`) |
+| `mcp_info(host?)` | Reports the broker's MCP flags (`allow_launch`, `terminals`, `default_mode`, `allow_desktop`, `window_edit`), whether this caller is `admin`, the declared `scope` echoed back, and the broker `version` |
 | `list_terminals` | Lists all running sessions across hosts (id, title, cwd, agent, kind, cols/rows, mode, scope); a scoped server lists only its scope's windows, and each row it can still manage with `set_window` is marked `owned: true` |
 | `list_profiles(host?)` | Lists launchable profile names and the default |
 | `read_screen(id, …)` | Returns the terminal's screen. Far more than a bounded grid: `view="scrollback"` and `lines` widen what is returned, `since` returns only what is new, `attrs` adds styling runs, and it can **wait** rather than poll — `wait_for_change`, `wait_for_text`, `wait_for_regex`, `wait_absent`, `wait_for_idle` |
@@ -115,10 +115,19 @@ An MCP client sees these tools, each mapping to a broker endpoint:
 | `get_desktop(host?)` | Reads a browser desktop: every window's layout, the viewport, the workspaces when the mod is on. Needs `allow_desktop`; without `host`, one snapshot (or error entry) per configured host |
 | `arrange_window(id, op, …)` | Focus, move column, set width, tile/float, set floating geometry, tab into, split — on the lease-holding browser. Needs `allow_desktop`; a non-admin may arrange only windows it can see |
 | `workspaces(host, op, …)` | **Admin only.** List/add/rename/remove/switch/send-window over the desktop's workspaces. Needs `allow_desktop` too |
+| `set_mcp_knobs(host, default_mode?, allow_launch?, allow_desktop?)` | **Admin only.** Changes the broker-wide knobs (`POST /mcp/knobs`): the default window mode, the launch gate and the desktop relay switch. The MCP token, the admin token and `enabled` stay browser-only |
 
 ### Window ids
 
 Window ids are namespaced as `"<host>:<int>"` — for example `"default:12345"`. The host part matches the name of the host the terminal belongs to, so one MCP server can front several brokers at once. See [[Hosts-and-Multi-Browser]] for how hosts are named.
+
+### A broker behind another one (#252)
+
+An agent that can reach only one broker can still drive a broker behind it, if that broker's operator allows it:
+
+- **The operator** sets `"mcp": true` on that peer in this broker's `peers` config (see [[Technical-Reference#peer-proxy-252]]).
+- **The agent** adds `http://<this broker>/peer/<id>` as another host in `BROWSERLAND_MCP_HOSTS`, with the **other** broker's MCP token. It may also add `"peer_origin"` (the origin this broker's `peers` names for it): this broker then refuses the call with 409 `peer_origin_changed` instead of passing the token on if the operator later points `<id>` elsewhere. A value that is not a plain origin is refused when the MCP server starts, never trimmed.
+- That host entry's `scope` and `admin_token` are the other broker's, passed through unchanged; this broker's own MCP token, scopes and admin credential play no part.
 
 ## Launch handles
 

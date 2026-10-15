@@ -22,10 +22,12 @@ follows.
 | **Browser** | The desktop UI. Renders windows, sends your keystrokes. Can attach to **several brokers at once**. | Wherever you point a browser. |
 
 A broker itself comes in two kinds. A **hub** (the default) serves the desktop
-page you open. A **node** (`--role node`, or `serve_ui: false`) serves no page:
+page you open. A **node** (`--role node` / `--headless`, or `serve_ui: false` /
+`"role": "node"` in the config) serves no page:
 it exists so that another Browserland can use its terminals over the API. A hub
 started with `--no-terminals` (`terminals: false`) launches nothing itself and
-is only the front door to its nodes. A node always hosts terminals.
+is only the front door to its nodes. A node always hosts terminals: a node
+with `terminals: false` is refused at startup (exit 2).
 
 The shape that trips people up:
 
@@ -33,11 +35,15 @@ The shape that trips people up:
   machine. Each machine you want terminals on runs its own broker.
 - **Agents are local to their broker.** You normally don't run an agent on
   machine A pointed at a broker on machine B. You run a broker on B, and B
-  launches B's agents. (A remote agent *is* possible — see TECHNICAL.md — but
+  launches B's agents. (A remote agent *is* possible — see [[Technical Reference → Multiple hosts|Technical-Reference#multiple-hosts]] — but
   it's the exception, not the multi-machine model.)
 - **Brokers are joined in the browser, not in config.** To see machine B's
   terminals next to machine A's, you don't edit a config file — you open the UI
-  and add B as a **host** (Control Panel → Hosts).
+  and add B as a **host** (Control Panel → Browser → Hosts). (One exception:
+  when the browser can reach only one broker, that broker's operator can list
+  the others under `peers` so it relays to them — the host is still added in
+  the browser, then switched to **from server**; see
+  [[Hosts-and-Multi-Browser#reaching-a-broker-through-this-one]].)
 
 So the canonical two-machine setup is:
 
@@ -49,7 +55,7 @@ So the canonical two-machine setup is:
   └──────┬───────┘                  └──────┬───────┘
          │                                 │
          └──────────► browser ◄────────────┘
-            (Control Panel → Hosts: adds B by its Tailscale IP)
+            (Control Panel → Browser → Hosts: adds B by its Tailscale IP)
 ```
 
 ## Single machine
@@ -118,59 +124,79 @@ Goal: one browser tab showing terminals from every machine.
    bind too if you want to reach it from elsewhere.
 
 3. **Open the UI on one machine** (`http://<that-machine>:4445/`). This is your
-   "cockpit" — it doesn't have to be special, any broker's UI can host the view.
+   "cockpit" — it doesn't have to be special, any **hub**'s UI can host the view
+   (a node — `--role node` / `serve_ui: false` — serves no page).
 
-4. **Add the other brokers as hosts.** Control Panel → **Hosts** → add each
+4. **Add the other brokers as hosts.** Control Panel → Browser → **Hosts** → add each
    remote broker by its URL — `https://<machine>.<tailnet>.ts.net/` if you
    fronted it with `tailscale serve`, else `http://<tailscale-ip>:4445/` — and
-   its token/password. The **browser connects directly** to each host
-   (cross-origin `fetch` + WebSocket); hosts and passwords live per-browser in
-   `localStorage`, never in any config file.
+   its token/password. By default the **browser connects directly** to each
+   host (cross-origin `fetch` + WebSocket); hosts and passwords live
+   per-browser in `localStorage`, never in any config file. If the browser
+   (say, a phone) can reach only one broker, that broker can relay to the
+   others instead: list them under `peers` in its `broker_config.json`, install
+   the proxy extra there (`pip install -e ".[proxy]"`), restart it, then pick
+   **from server · <id>** on the host's row in Control Panel → Browser → Hosts.
+   See [[Hosts-and-Multi-Browser#reaching-a-broker-through-this-one]].
 
-Broker status lives in the taskbar: a single broker gets its own chip, always
-(green ok / red down / amber password-needed / blue lease-inactive; the chip
+Broker status lives in the taskbar: a single broker gets its own chip (shown
+always by default; Control Panel → Desktop → **Broker status chip** can limit
+it to "Only when a broker needs attention" or "Never") (green ok / red down / amber password-needed / blue lease-inactive; the chip
 doubles as its hide toggle), while two or more collapse into one aggregate
 badge — the worst state colors it, and clicking it opens the start (+) menu
 where every broker has a live status row carrying those same actions.
 Requirements worth knowing:
 
-- **Both brokers must run the same webterm version** — a too-old remote shows up
-  as a red "down" chip even while it's running (CORS is version-gated).
+- **Keep the fleet on one webterm version.** Nothing refuses an older remote
+  (every broker answers cross-origin requests with
+  `Access-Control-Allow-Origin: *`), but a remote older than the page lacks
+  newer routes and fields, so newer features degrade or hide for it (see
+  [[Hosts-and-Multi-Browser]] → *Mixed versions*). A host reached **from
+  server** needs no CORS at all: the browser only talks to the serving broker.
 - **Pick ONE scheme for the whole fleet — and prefer https.** An https page
   fetching an http broker is blocked by the browser as **mixed content**, so a
   half-and-half fleet breaks: the cockpit and every host must all be https, or
-  all be plain http. `tailscale serve` on every machine is the easy all-https
+  all be plain http — for hosts the browser dials **directly**. A host reached
+  **from server** (through the cockpit's own broker) is fetched on the
+  cockpit's origin, so an https cockpit can reach a plain-http broker that way.
+  `tailscale serve` on every machine is the easy all-https
   answer (an https proxy of your own works too). Https also makes the page a
   *secure context*, which some browser features require — clipboard **image
   paste** into a terminal (`Alt+V` / right-click) only works on an https or
   localhost page. All-plain-http over a trusted tailnet still works; you just
   forfeit those.
 
-Full auth/CORS details: **[[Technical Reference → Multiple hosts|Technical-Reference]]**.
+Full auth/CORS details: **[[Technical Reference → Multiple hosts|Technical-Reference#multiple-hosts]]**.
 
 ## Don't hand-edit this
 
 The single most common setup mistake (especially when an AI agent is driving) is
 editing the wrong thing. Rules of thumb:
 
-- **Joining brokers is a UI action, not a config edit.** To attach machine B,
-  use Control Panel → Hosts in the browser. There is **no** "remote brokers"
-  list in `broker_config.json` — looking for one and inventing one is a dead end.
-- **`broker_config.json` describes *this* broker only**: its bind (`host`/
-  `port`), `auth_token`, MCP gates, and the launchable `profiles`. Nothing in it
-  points at other machines.
+- **Joining brokers is normally a UI action, not a config edit.** To attach
+  machine B, use Control Panel → Browser → Hosts in the browser. The one
+  exception is `peers` (#252): an operator can name other brokers that *this*
+  broker will relay to (`/peer/<id>/`), for a browser or phone that can reach
+  only this broker — see
+  [[Hosts-and-Multi-Browser#reaching-a-broker-through-this-one]]. Even then
+  the browser still adds the host itself and holds its password; `peers`
+  stores no credential.
+- **`broker_config.json` describes *this* broker**: its bind (`host`/`port`),
+  `auth_token`, its role (`serve_ui` / `terminals`), MCP gates, the launchable
+  `profiles`, and — optionally — the `peers` it relays to. Apart from `peers`,
+  nothing in it points at other machines.
 - **`profiles` are an allow-list, deliberately.** The browser can only launch
   pre-approved profiles — it can never supply a raw command. The `agent.profiles`
   here are the **seed**; the easiest way to add a WSL/zsh/PowerShell profile is
-  **Control Panel → Launch profiles** (add/edit/detect, applied live with no
-  restart), which persists to a `webterm_profiles.json` sidecar that then owns
+  **Control Panel → (a host tab) → Terminals → Launch profiles** (add/edit/detect, applied live with no
+  restart; not on a broker with `terminals: false`, which refuses profile edits), which persists to a `webterm_profiles.json` sidecar that then owns
   the set. See **[[Launch-Profiles]]** for copyable recipes and the
   sidecar-vs-`broker_config` rule.
 - **Tokens/passwords for *remote* hosts live in the browser** (localStorage),
   set through the add-host form — not in any file on disk.
 
 If you're an agent and you find yourself about to edit `broker_config.json` to
-"connect to the other machine," stop: that's a Control Panel → Hosts action
+"connect to the other machine," stop: that's a Control Panel → Browser → Hosts action
 instead.
 
 ## Running the broker in the background
@@ -225,7 +251,7 @@ get there.
 
 ### Linux (systemd)
 
-Installable units ship in `launchers/systemd/`. See **[[Technical Reference → Linux deployment|Technical-Reference]]** for the full walkthrough
+Installable units ship in `launchers/systemd/`. See **[[Technical Reference → Linux deployment|Technical-Reference#linux-deployment]]** for the full walkthrough
 (`webterm-broker.service` / `webterm-agent.service`, `User=`, paths, token).
 
 ## See also

@@ -53,11 +53,13 @@ Tabbing, splitting, and stacking are all explained on [[Arranging-Windows]]; the
 - **Minimize** / **Restore** — hide the window to the taskbar, or bring it back.
 - **Close** — soft close. A terminal's shell keeps running; a non-empty sticky note reopens from *Closed notes* in the **+** menu; a text editor keeps its file on the host (with a save prompt for unsaved changes); a file manager / task manager just closes.
 - **Terminate** (terminals only) — hard-kill the shell process tree (asks to confirm).
-- **Delete note** / **Delete file** (note and editor windows — not the file manager, task manager, Control Panel, or help) — permanently discard that window and its stored document (asks to confirm).
+- **Delete note** / **Delete file** (sticky notes, the Scratchpad and the text editor) — asks to confirm. On a sticky note it discards the note's text, which lives in this browser; on the text editor it closes the editor and discards unsaved text; the file on disk is not touched; on the Scratchpad it only closes the window, and the notes stay on the broker, so reopening the Scratchpad brings them back.
+
+**In a popped-out terminal window** (*Open in new window*) the title-bar menu is just **Return to desktop** and **Terminate** (with confirmation). See [[Window-Types]].
 
 Close, terminate, delete, and pinning are detailed on [[Floating-Window-Controls]].
 
-> **Color and rename** aren't on this right-click menu. Recolor a window from the **color button** in its title bar (palette, custom, and recents), and **double-click** an app window's title to rename it — both covered on [[Floating-Window-Controls]].
+> **Color and rename** aren't on this right-click menu. Recolor a terminal, sticky note or text editor from the **color button** in its title bar (palette, custom, and recents; hidden on screens 520 px wide or less), and **double-click** a sticky note's or text editor's title to rename it — both covered on [[Floating-Window-Controls]].
 
 ## Tab strip
 
@@ -72,7 +74,7 @@ Click any tab to switch to that window. Tabs and untabbing are explained on [[Ar
 
 Each open window has a taskbar button. Left-click focuses and raises it (or restores it if minimized). Right-click for per-window actions:
 
-- **Focus** — switch to the window's workspace, restore it if minimized, and raise it. This works even for a closed or parked window (it reopens it).
+- **Focus** — bring the window into view and raise it, restoring it if minimized: a tiled window takes you to its workspace, a floating one is brought to the workspace you are on (a closed window reopens on its own workspace). This works even for a closed or parked window (it reopens it).
 - **Restore** / **Minimize** — bring a minimized window back, or hide it.
 - **Close** — soft close, same as the title-bar menu.
 - **Terminate** (terminals only) — hard-kill the shell, even on a parked session (asks to confirm).
@@ -110,13 +112,13 @@ Right-click the desktop background (or an empty part of the taskbar). The menu d
 - **Rename &lt;workspace&gt;…** — rename the workspace you are on.
 - **Remove &lt;workspace&gt;** — delete the workspace you are on (disabled when only one remains).
 
-Both modes then offer **Fit all to this screen**, which does **Fit to this screen** for every terminal, and **🎛 Control panel** — this menu does still use the emoji. **Undo &lt;action&gt;** comes after it, as the **last** item in the menu, appearing in floating mode once there is an arrange to reverse (single-level). The arrange and lock-size actions are covered on [[Floating-Window-Controls]]; the workspace block on [[Workspaces]] — it comes from the Workspaces mod, so with that disabled the tiling menu is just **Control panel**.
+Both modes then offer **Fit all to this screen**, which does **Fit to this screen** for every terminal, and **🎛 Control panel** — this menu does still use the emoji. **Undo &lt;action&gt;** comes after it, as the **last** item in the menu, appearing in floating mode once there is an arrange to reverse (single-level). The arrange and lock-size actions are covered on [[Floating-Window-Controls]]; the workspace block on [[Workspaces]] — it comes from the Workspaces mod, so with that disabled the tiling menu is just **Fit all to this screen** and **🎛 Control panel**.
 
 Because this menu also opens from an empty part of the **taskbar**, it is the one workspace surface that is always reachable — no window can cover it — which is what makes hiding the pager safe.
 
 ## Launch (+) button
 
-Left-click the `+` to launch the default host's default terminal — the local broker unless you've picked another default in Control Panel → Hosts (see [[Hosts-and-Multi-Browser]]). Right-click it for the full launch menu:
+Left-click the `+` to launch the default host's default terminal — the local broker unless you've picked another default in Control Panel → Browser → Hosts (see [[Hosts-and-Multi-Browser]]). Right-click it for the full launch menu:
 
 - **Broker status rows** — one per attached broker: a state dot and label doing what the taskbar chip does (log in, take over the lease, or hide/show that broker's windows — the hide toggle keeps the menu open). See [[Hosts-and-Multi-Browser]].
 - **Terminal profiles** — each launchable profile for the host (the default is marked `(default)`), listed under its broker's status row.

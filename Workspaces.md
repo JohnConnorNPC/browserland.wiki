@@ -60,7 +60,7 @@ The split is deliberate. A floating window can be picked up and moved anywhere, 
 
 This applies to every way of launching: the **+** menu, the keyboard shortcut, and the app's own button or chip.
 
-Clicking a window's **taskbar** item behaves the same way, with one addition — it also un-minimizes, and clicking the item of the window you are already focused on minimizes it.
+Clicking a window's **taskbar** item is different: it always takes you to the window's workspace, floating or tiled (a window on all workspaces stays where it is), then focuses it, un-minimizing it if needed. Clicking the item of the window you are already focused on minimizes it.
 
 **Closing a window forgets its workspace.** Reopen it later and it opens on whichever workspace you are on, like anything else newly opened. Reloading the page is different: nothing is closed, so every window comes back on the workspace it was on.
 
@@ -109,7 +109,7 @@ If you switch workspaces from the keyboard, **Hide the workspace pager from the 
 
 Everything the dots could do is still reachable: the workspace menu (right-click the empty desktop, the empty tiling strip, or an empty part of the taskbar) switches, adds, renames, and removes workspaces, and the shortcuts above switch. Turn the setting back off and the pager returns with its workspaces unchanged.
 
-Like the other two, this setting follows the browser you set it from, and every browser viewing the same broker converges on it.
+Like the other two, this setting is shown on the local broker's tab and applies to every browser viewing this broker: it is saved with the broker that serves the page (its /state), not per host.
 
 ## Workspaces over MCP
 
