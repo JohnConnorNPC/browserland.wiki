@@ -1,6 +1,64 @@
 <!-- help:tier dev -->
 
-Breaking changes, what they cost you, and how to recover. Newest first.
+What 1.0 supports and promises, then the breaking changes, what they cost you,
+and how to recover, newest first. Coming from 0.8.0, read the entries from
+**Python 3.10 is the minimum** down to **Publishing passwords needs https,
+localhost or encryption off**; the ones below those already shipped in 0.8.0.
+
+---
+
+## What 1.0 promises
+
+**1.0 supports** Windows and Linux, Python 3.10 or newer, and current Chrome,
+Edge and Firefox.
+
+**Within 1.x:**
+
+- **Mods:** the mod API stays at `ctxVersion: 1`, with additions only. Check
+  that a newer member exists before you use it
+  ([[Writing a Mod|Writing-a-Mod]]).
+- **Saved state:** `/state` blobs written by a 1.x release are read by every
+  later 1.x release. Going back to an older release is not covered.
+- **MCP tools:** tool names stay, and their arguments only gain optional
+  fields.
+
+A change that would break one of these three waits for 2.0. Anything not listed
+here can change in a 1.x release.
+
+---
+
+## Python 3.10 is the minimum (1.0)
+
+**What changed.** `pyproject.toml` now has `requires-python = ">=3.10"` (it was
+`>=3.9`), so `pip install -e .` refuses a 3.9 interpreter.
+
+**Who is affected.** Anyone running the broker or the agent on Python 3.9. The
+`mcp` extra already needed 3.10.
+
+**What to do.** Install Python 3.10 or newer, then reinstall from the checkout
+(`pip install -e .` plus your extras). The launcher scripts run the checkout
+with whatever `python` or `python3` is on `PATH` and never check its version.
+On Linux, `run-broker.sh` and `run-agent.sh` keep the `.venv` they created, so
+it stays on the old Python until you rebuild it:
+
+1. Stop the agent and the broker (under the shipped units,
+   `systemctl stop webterm-agent webterm-broker`), then delete `.venv` (or
+   the directory `$VENV_DIR` names).
+2. If `python3 --version` reports 3.10 or newer, start the **broker first**
+   and let `run-broker.sh` create the venv, then start the agent. Whichever
+   script runs first creates it with `python3`, and a venv that `run-agent.sh`
+   created holds only `websockets`, so the broker then cannot import `sanic`.
+3. If `python3` is older, create the venv yourself with a 3.10 interpreter
+   from the checkout — `python3.10 -m venv .venv`, then
+   `.venv/bin/pip install -e .` — and the scripts use it as it is.
+
+**Update to 1.0 by hand, once.** A 0.8.0 broker has no Update window, so
+update it by hand: `git pull`, `pip install -e .` plus your extras, then
+restart it. A broker on a later pre-1.0 build that already has the Update
+window refuses this update from **Update…**, because it changes
+`pyproject.toml` ("This update changes dependency files -- pyproject.toml --
+…"), so update it by hand the same way. Later updates go through the window
+again, unless they change a dependency file too.
 
 ---
 
@@ -58,6 +116,74 @@ cannot change it back.
 
 ---
 
+## AI status checks need a grant on the broker (#189)
+
+**What changed.** The broker's `/status/fetch`, the only way the AI status mod
+reaches the providers' status pages, is behind a new gate,
+`status_fetch_enabled`, which is off by default. While it is off the route
+answers 503 `status_fetch_disabled`.
+
+**Who is affected.** Anyone who had the AI status mod on: its chip and window
+now say *status checks are switched off on this broker* instead of showing the
+providers.
+
+**What to do.** Click **Switch on status checks on this broker** in the AI
+status window, or put `"status_fetch_enabled": true` in that broker's
+`broker_config.json` (a key in the file owns the gate from then on).
+
+---
+
+## A mod package must declare what it uses (#193)
+
+**What changed.** Installing a mod checks its scripts against the
+`permissions` list in its `mod.json`. A package that uses a capability it does
+not declare is refused with 400 `undeclared_capability`, and a manifest with no
+`permissions` key counts as declaring none. Mods this broker already installed
+keep loading; the check runs on every new install.
+
+**Who is affected.** Anyone installing a package written for 0.8.0 whose
+manifest has no `permissions` list, or an incomplete one — for example when
+installing it on a second broker.
+
+**What to do.** Add what the package uses to `permissions` in its `mod.json`;
+the refusal names the file, the line and the permission it needs. See
+[[Writing a Mod|Writing-a-Mod]].
+
+---
+
+## The Agent docs button is gone (#177)
+
+**What changed.** The Agent-docs mod, the 📋 button on every terminal's title
+bar that opened that folder's `AGENTS.md` and `CLAUDE.md`, is retired. It
+guessed the folder from the terminal's detected working directory, so it could
+open — and save — another project's file.
+
+**Who is affected.** Anyone who used the 📋 button. Agent-docs windows you
+already have keep restoring and saving.
+
+**What to do.** Open `AGENTS.md` and `CLAUDE.md` with the text editor or the
+file manager. Bringing the mod back is a source-tree change, described in
+`webterm/broker/mods-deprecated/README.md`.
+
+---
+
+## Publishing passwords needs https, localhost or encryption off (#175)
+
+**What changed.** The Broker registry encrypts what it publishes in the
+browser, and its default, *Passwords only*, needs a secure page (https, or
+localhost). On a plain-http page such as `http://192.168.1.5:4445`, a Publish
+with **Include passwords** ticked is refused ("Publish cancelled. Broker
+registry encryption is set to …") instead of writing the tokens in the clear.
+
+**Who is affected.** Anyone who published passwords from a plain-http page.
+Publishing without passwords is unchanged.
+
+**What to do.** Reach the broker over https (for example `tailscale serve`) or
+on localhost, or set **Control Panel → Browser → Broker registry encryption** to
+**Off — publish in the clear**, which is the old behaviour.
+
+---
+
 ## Workspaces became a mod, and the layout blob changed shape (#148)
 
 **Nothing to do, and nothing is lost.** This is here because the persisted
@@ -94,7 +220,7 @@ Nothing, on either path:
   on one desktop; the pager, the nine workspace shortcuts and the
   workspace menu items go away. Your grouping is kept, not deleted: turn it back
   on and the workspaces return exactly as they were. The same is true of pinning
-  it off broker-wide (Control Panel -> Mods on this broker).
+  it off broker-wide (Control Panel → Advanced → **Mods on this broker**).
 
 Your keyboard bindings for `workspace-prev` / `workspace-next` /
 `workspace-1..5` are stored by action id and are untouched by any of this.

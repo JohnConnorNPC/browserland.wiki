@@ -48,7 +48,7 @@ Linux:
 | `webterm/agent/snapshot/raw.py` | tier-1 snapshot: `ESC[0m ESC[2J ESC[H` + ring replay |
 | `webterm/agent/snapshot/pyte_snap.py` | tier-2 (optional, `--snapshot-mode pyte`): replay ring through pyte, render the settled grid |
 | `webterm/broker/` | Sanic app: desktop UI page, `/ws` relay, `/browserland` producer WS, `/sessions`, profiles-only `POST /launch` |
-| `launchers/` | venv-bootstrapping run scripts for both OSes |
+| `launchers/` | run scripts for both OSes (the Linux ones bootstrap a venv) and systemd units |
 
 ## Agent
 
@@ -92,6 +92,8 @@ for destroy (no fallback yet).
 ```
 python -m webterm.broker [--host 127.0.0.1] [--port 4445] [--config PATH]
                          [--role hub|node] [--headless] [--no-terminals]
+                         [--print-token]
+                         [--scan-recordings [--recordings-dir DIR] [--secret S] [--json]]
 ```
 
 **Roles (#253).** A broker is a **hub** or a **node**. A hub serves the desktop
@@ -128,8 +130,8 @@ unchanged in every combination; a broker that predates #253 omits `role` and
 Config (`broker_config.json`, path overridable via `$WEB_TERMINAL_CONFIG`;
 see `broker_config.example.json`): `auth_token`, plus `agent.profiles` for
 `/launch`. **Profiles only** — `/launch` accepts
-`{"profile": "cmd", "cols": 120, "rows": 32, "title": "..."}` and never a
-client-supplied command/cwd/env. Responses: `200` registered, `202` spawned
+`{"profile": "cmd", "cols": 120, "rows": 32, "title": "...", "cwd": "..."}` and never a
+client-supplied command or environment (a `cwd` must be an existing directory). Responses: `200` registered, `202` spawned
 but no hello within 10 s, `400` unknown profile (or a bad body), `401`
 `auth_required`, `503` `restarting` while the broker quiesces, `403`
 `terminals_disabled` on a `terminals: false` broker (#253, checked before the
@@ -139,42 +141,45 @@ body is parsed), `429` too many pending, `500` agent exited early.
 
 ### Update apply (#182 Part 2)
 
-**`POST /update/apply` applies the previewed upstream commit**, then exits with code 75 so the supervisor restarts into the new code. It is **manual-trigger only** — no schedule, no timer, no auto-install. Requires all three of `update_check_enabled`, `update_apply_enabled`, and `restart_enabled` to be true. Each resolves independently: a key **present** in `broker_config.json` (either `true` or `false`) owns that one gate and locks it against the GUI; an **absent** key leaves the gate to a sidecar (`webterm_update_policy.json`) written by `POST /update/policy` — the desktop's one-click consent when the update mod is turned on grants whichever of the three the config hasn't already claimed, and the Update window's "Allow this broker to update itself" row grants apply + restart together afterward. `POST /update/policy` takes any **subset** of the three keys; keys it does not name keep whatever the sidecar already had, so two operators granting different gates never clobber each other. A corrupt sidecar fails every gate it would otherwise decide closed, never through to a default.
+**`POST /update/apply` applies the previewed upstream commit**, then exits with code 75 so the supervisor restarts into the new code. It is **manual-trigger only** — no schedule, no timer, no auto-install. It needs `update_apply_enabled` (else **503 `update_apply_disabled`**) and a restart that is available now, which needs `restart_enabled`; the preview it applies comes from `/update/check`, which needs `update_check_enabled`, though the apply route does not read that gate again. Each gate resolves independently: a key **present** in `broker_config.json` (either `true` or `false`) owns that one gate and locks it against the GUI; an **absent** key leaves the gate to a sidecar (`webterm_update_policy.json`) written by `POST /update/policy` — the desktop's one-click consent when the update mod is turned on grants whichever of the three the config hasn't already claimed, and the Update window's "Allow this broker to update itself" row grants apply + restart together afterward. `POST /update/policy` takes any **subset** of its keys (`check_enabled`, `apply_enabled`, `restart_enabled`, and `status_fetch_enabled` for `/status/fetch`, #189); a key the config file owns answers **409 `policy_locked`**; keys it does not name keep whatever the sidecar already had, so two operators granting different gates never clobber each other. A corrupt sidecar fails every gate it would otherwise decide closed, never through to a default.
 
-The route takes `{"target_sha": "<40-hex>"}` — exactly the commit the UI previewed in the last successful check. The server re-proves every precondition fresh:
+The route takes `{"target_sha": "<40-hex>"}` — exactly the commit the UI previewed in the last successful check; a body that is not JSON is **400 `bad_json`**, and a `target_sha` that is not one full 40-hex sha is **400 `bad_target_sha`**. The server re-proves every precondition fresh:
 
-- The target commit is not some random hash — it is the one the latest check named as ahead of / current-with upstream.
-- The working tree is clean (no staged/unstaged changes; uncommitted work must be committed or stashed).
-- No local commits would be discarded (if the check said "3 behind", applying is safe; if it said "2 ahead / 3 behind", applying would discard work).
-- Dependencies match or are acceptable (a dependency added/removed by the update is reported so the operator can decide whether to install/uninstall first).
-- Restart is possible (the gate is on, the supervisor exists, the mechanism is available).
+- This install is a git checkout (`not-a-checkout`).
+- The target commit is not some random hash — it is exactly the upstream sha of the last established check (`state-unknown` when no check established one, `preview-sha-mismatch` when upstream moved since the preview), and the checkout is behind it (`already-current` at 0 behind).
+- The working tree is clean (`dirty-tree`: no staged/unstaged changes; uncommitted work must be committed or stashed).
+- No local commits would be discarded (`ahead-or-diverged`: if the check said "3 behind", applying is safe; if it said "2 ahead / 3 behind", applying would discard work).
+- Restart is possible now (`restart-unavailable`: the gate is on, the supervisor exists, the mechanism is available). A closed apply gate never appears in this list: it is the earlier 503 `update_apply_disabled`.
+- After the fetch: the target object arrived (`target-object-missing`), is reachable from what was fetched (`target-not-upstream`) and is a fast-forward (`not-fast-forward`), and no dependency file changed (`dependency-delta`: any change, or one that could not be diffed, refuses; the broker never installs anything). The deploy journal must be writable (`no-deploy-journal`).
 
-The git phase lives in `webterm/broker/update.py`'s marked mutation section: `git fetch <explicit https URL> <ref>` (never `git pull`, never a remote name — a fork's `origin` must be irrelevant), then `git merge --ff-only <sha>` with hooks disabled. Objects are fetched with a 120-second timeout; the merge with a 60-second timeout. Stderr is captured for reporting; the report names every locked file on Windows, bounded to 2000 bytes.
+The git phase lives in `webterm/broker/update.py`'s marked mutation section: `git fetch <explicit https URL> <ref>` (never `git pull`, never a remote name — a fork's `origin` must be irrelevant), then `git merge --ff-only <sha>` with hooks disabled. Objects are fetched with a 120-second timeout; the merge with a 60-second timeout. Stderr is captured for reporting; the report names every locked file on Windows, bounded to 2000 characters.
 
-Failures are reported **accumulating every reason** — the UI shows all unmet preconditions in one pass rather than trial-and-error. The response is `202` with a `last_deploy` section surfaced in the next `/update/check` so the UI can report the outcome.
+The up-front refusals are reported **accumulating every reason** — **409 `apply_refused`** with the whole `refusals` list, so the UI shows all unmet preconditions in one pass rather than trial-and-error; the git phase stops at its first failure (**409 `apply_failed`**, with `stage`, its `refusals`, and `tree_suspect: true` when the merge failed part way and the checkout may need a human). A second apply while one runs is **409 `apply_in_progress`**; a restart already under way is **409 `restart_in_progress`** (the apply claims the restart before it touches the tree, so it never merges under a broker that is stopping); a failure of the apply machinery itself is **503 `apply_failed`** with `reason_code: "apply-error"` (the broker is not left stopping, and the pending deploy journal is cancelled); a merge that landed but whose restart could not be armed is **503 `apply_incomplete`** (the old code keeps running). Success is `202`, and the outcome surfaces as `last_deploy` in a later `/update/check` (below).
 
-**The broker that was running the old code exits and is replaced.** A rollback is automatic: if the new broker never comes up (supervisor restarts it, but it exits again before a worker-ready timeout), the supervisor automatically reverts to the recorded prior commit sha (held in `deploy.journal` beside the checkout). The outcome (`rolled-back`, `deploy-failed`, etc.) rides in the next check response under `last_deploy.outcome`, visible to the operator.
+**The broker that was running the old code exits and is replaced.** Before it asks for the restart, the worker writes a deploy journal, `deploy.journal` (the sha before and the target sha), into the supervisor's run directory: a private temporary directory (`browserland-supervisor-…`) the supervisor creates when it starts and deletes when it exits, outside the checkout, so no git operation on the checkout can touch it. The supervisor judges the next worker generation against the journal: a fresh worker still up after 10 s on the target sha is `came-up-ready-on-target`; one up on any other sha is `came-up-on-wrong-sha` (never reverted — that worker is healthy); one that never comes up is `never-came-up`. A rollback is automatic only when `never-came-up` names a startup failure — the worker exited, could not bind its port, could not be started, or used up the restart budget: the supervisor runs `git reset --hard` to the journalled sha (hooks disabled, no network) and relaunches the old code with a fresh budget, recorded as `rolled-back`. `rollback-impossible` means the revert was refused before git ran (the journalled sha is not a full 40-hex sha, the checkout has no `.git`, or `HEAD` moved since the deploy); `rollback-failed` means git itself failed. Neither is retried. A stop signal, or an exit 75 without a matching sentinel, never reverts. An apply that fails before its restart (the merge failed, or the restart could not be armed) is closed by the worker itself as `cancelled-before-restart`. The outcome rides in every `/update/check` response under `last_deploy` (the string is `last_deploy.outcome`), read fresh per request.
 
-**Agents survive the restart** and reconnect to the new worker, but terminals do not re-execute: they keep running the old code they imported. The update window's **Last update** section offers a **New terminal** button to spawn a new one with the updated code. Agents (AI coding assistants) also survive, but any in-memory state (context, plan, accumulated tokens) is lost — the restart is opaque to them, so they reconnect to an empty board.
+**Agents survive the restart** and reconnect to the new worker, but terminals do not re-execute: they keep running the old code they imported. The update window's **Last update** section offers a **New terminal** button to spawn a new one with the updated code. Whatever runs inside a terminal (a shell, an AI coding CLI) keeps running untouched; what a restart drops is the broker's own in-memory work, such as an open upload or recording save.
 
-The `deploy.journal` records every apply attempt (sha before, sha after, outcome, why it failed if it did) outside the checkout, so `git gc` cannot erase it. Rollback success is proved by a changed `bootId` (reported in `/info`); rollback failure is kept as `rollback-impossible` and requires manual repair.
+There is one current journal (pending) and one current outcome file, `deploy.outcome` (the journal record, the outcome, the sha observed, the reason and when it was finalized) — deliberately not a growing log: each deploy gets exactly one outcome, and the next deploy's replaces it. Both live in the run directory, so the outcome is gone once the supervisor itself exits, and an unsupervised broker never reports one. `last_deploy` can therefore only show an outcome a running supervisor kept: `came-up-ready-on-target`, `came-up-on-wrong-sha`, `rolled-back` or `cancelled-before-restart`. `never-came-up` without a revert, `rollback-impossible` and `rollback-failed` end the supervisor, so they survive only as its log line on stderr, and the last two leave the checkout for manual repair. A journal this build cannot validate is moved aside to `deploy.journal.corrupt`, never guessed at. A rollback shows as `rolled-back` plus a changed `bootId` (reported in `/info`).
 
 ### Broker restart (#183)
 
-**`python -m webterm.broker` is now a supervisor** that spawns the actual server as a worker subprocess. The launcher scripts (bash and PowerShell) and the systemd unit all use `exec` to start the supervisor, making it the main process — there is no wrapper loop. When restarted from the UI, the supervisor stays alive and re-spawns the worker, a *broker-generation restart*: the server process is replaced with fresh code, but agents reconnect to the new worker and survive. It is not a service restart — the launcher preamble and systemd unit environment are not re-run.
+**`python -m webterm.broker` is now a supervisor** that spawns the actual server as a worker subprocess. The bash launcher `exec`s the supervisor (and the systemd unit's `ExecStart` is that launcher), making it the main process; the PowerShell launcher runs it as a child. Neither has a wrapper loop. When restarted from the UI, the supervisor stays alive and re-spawns the worker, a *broker-generation restart*: the server process is replaced with fresh code, but agents reconnect to the new worker and survive. It is not a service restart — the launcher preamble and systemd unit environment are not re-run.
 
-Restart is **opt-in**, resolved the same per-key way every update gate is: if `broker_config.json` names `restart_enabled` (either `true` or `false`), that key owns the gate and only editing the file can move it; if it is absent, the gate is the desktop's to grant, via the Update window's "Allow this broker to update itself" row (which grants `apply_enabled` and `restart_enabled` together — see the update mod's own docs). A restart from the UI drains gracefully (stops accepting new work, waits for in-flight critical writes to finish or time out, disconnects idle sessions), and the confirm dialog reports session continuity: guaranteed (agents that survive), at_risk (lost), and unknown. A per-boot cooldown (`restart_cooldown_seconds`, default 90, `0` disables — also config-file only) refuses back-to-back restarts; 90 is deliberately longer than the supervisor's 60-second budget window, so deliberate restarts can never exhaust the crash budget.
+Restart is **opt-in**, resolved the same per-key way every update gate is: if `broker_config.json` names `restart_enabled` (either `true` or `false`), that key owns the gate and only editing the file can move it; if it is absent, the gate is the desktop's to grant, via the Update window's "Allow this broker to update itself" row (which grants `apply_enabled` and `restart_enabled` together — see the update mod's own docs). A restart from the UI drains first: `POST /launch`, `POST /file/upload_begin` and `POST /recording/begin` (and an update-policy write) answer 503 `restarting` from then on — `POST /mcp/launch` and the single-shot `POST /file/upload` are not checked — and it waits up to 20 s for in-flight critical writes. If one is still running then, the restart is abandoned and nothing is destroyed; otherwise every open upload and recording-save session is aborted and named in the answer. The confirm dialog reports session continuity: guaranteed (agents that survive), at_risk (lost), and unknown. A per-boot cooldown (`restart_cooldown_seconds`, default 90, `0` disables — also config-file only) refuses back-to-back restarts; 90 is deliberately longer than the supervisor's 60-second budget window, so deliberate restarts can never exhaust the crash budget.
 
-The mechanism is a sentinel file and exit code 75: the worker exits 75 (normally reserved for another purpose — this supervisor owns it now) **and** writes a nonce-matched intent sentinel. The supervisor relaunches only if the sentinel matches, refuses any exit-75 without a sentinel, and treats an unarmed 75 as a crash. A restart can happen from systemd (`Restart=always` or `on-failure`, not `on-success`), a Windows scheduled task (`Stop-ScheduledTask` kills abruptly — graceful drains do not complete), or `python -m webterm.broker` by hand (no restart). The supervisor has a restart budget — five relaunches inside 60 seconds with exponential backoff (0.5 s initial, doubling per crash, clamped at 30 s, reset only when a worker stays up 10 s). A crash loop that exhausts the budget exits with a non-zero code; systemd's own `StartLimitAction` can then step in.
+The mechanism is a sentinel file and exit code 75: the worker exits 75 (normally reserved for another purpose — this supervisor owns it now) **and** writes a nonce-matched intent sentinel. The supervisor relaunches only if the sentinel matches, refuses any exit-75 without a sentinel, and treats an unarmed 75 as a crash. The supervisor itself can run under systemd (`Restart=always` or `on-failure`, not `on-success`), a Windows scheduled task (`Stop-ScheduledTask` kills abruptly — graceful drains do not complete), or by hand as `python -m webterm.broker` (in-app restarts work; nothing relaunches the supervisor if it exits). It relaunches the worker only on an authorized exit 75: any other worker exit ends the supervisor with that exit code, unless a pending deploy's automatic rollback (above) relaunches the old code. Authorized restarts have a budget — five relaunches inside 60 seconds, with exponential backoff for a worker that exited before it had been up 10 s (0.5 s initial, doubling, clamped at 30 s); only a worker that stayed up 10 s clears it. Exhausting the budget exits with code 70; systemd's own `StartLimitAction` can then step in.
 
-`GET /info` reports `restart.available` (can we restart now), `restart.mechanism` (supervisor / systemd / none), `restart.bootId` (this process's id — changes on restart, lets a client confirm it happened), and session continuity. A client confirms a restart by watching `bootId` change.
+`GET /info` reports `restart.configured` (the gate), `restart.available` (can we restart now) with `restart.reason_code` saying why not, `restart.mechanism` (supervisor / systemd / none), `restart.lifecycle`, `restart.retry_after_s` while the cooldown runs, `restart.bootId` (this process's id — changes on restart, lets a client confirm it happened), and session continuity. A client confirms a restart by watching `bootId` change.
+
+`POST /restart` answers **202** once drained and armed (the body carries `operation_id`, the `drain` report, `continuity`, `mechanism` and the `bootId` to watch); **503 `restart_disabled`** with the gate off; **409** `restart_unsupported`, `restart_cooldown` or `restart_in_progress`; **409 `restart_failed`** with `reason_code` `not_supervised`; and **503 `restart_failed`** when the drain did not complete.
 
 ### Which build is running (#22)
 
 There is one build id in this project: `webterm.build_version()` — the package
 version from `webterm/__init__.py` (the **single source**; `pyproject.toml`
 declares `dynamic = ["version"]` and reads that attribute) plus the git short
-hash when running from a checkout, e.g. `0.8.0+ba4b62e`. It is derived from the
+hash when running from a checkout, e.g. `1.0.0+ba4b62e`. It is derived from the
 package's own directory (never the process cwd, so a wheel installed inside an
 unrelated repo cannot report that repo's commit), cached per process, and never
 raises.
@@ -183,7 +188,7 @@ It rides the agent hello, `GET /info` and `GET /mcp/info` — and it is baked in
 the served desktop page:
 
 ```html
-<meta name="webterm-build" content="0.8.0+ba4b62e">
+<meta name="webterm-build" content="1.0.0+ba4b62e">
 ```
 
 A broker serves the page it assembled at **import**, so a `git pull` changes
@@ -267,27 +272,27 @@ every boot that it changes on restart and `--print-token` cannot recover it.
 | `GET /`, `GET /help-corpus.json` | **unauthenticated.** The token is typed *into* that page and auth is query/header-only with no cookies, so gating the document deadlocks the bootstrap — every reload, bookmark and new tab would 401 forever. Neither carries host- or session-derived data. On a node (`serve_ui: false`), `GET /` is `200 {"ui": false, "role": "node"}`, so health probes keep working. The corpus is public but **auth-sensitive** (#173): with no token it is the wiki + shipped-mod corpus alone, exactly what it was before #163; the sections contributed by **installed** mods — their help text, their manifest label/icon, and hence the list of installed ids — are merged in only for a caller holding the token. Same `request_token_ok` as every gated route, answering with a smaller `200` instead of a `401`, plus `Cache-Control: no-store` and `Vary: Authorization` so no cache can hand one audience the other's body. |
 | `GET /vendor/*`, `GET /mods/<id>/<gen>/<name>` (#163) | **unauthenticated, and forced rather than chosen**: the browser needs the vendored xterm to render the *login* page, before any token exists, and a `<script src>` cannot carry an `Authorization` header (`?token=` is structurally banned by #144). Both serve from an in-memory allowlist dict, so a client-supplied name can never reach the filesystem. Consequence: an **installed mod's source and styles are publicly readable**, exactly as `GET /` already carries every shipped mod's source — but *reaching* one takes the id **and** the generation **and** the file name, and #173 stopped the help corpus from handing out that first ingredient. Neither ingredient is a *broker* secret, though: `<gen>` is a content hash of the package, so someone holding a **publicly distributed** mod's bytes recomputes it and can confirm that mod is installed here (`200` vs `404`). #173 stops the corpus **enumerating** installed ids; it cannot hide a mod you already know to ask for by name. `help.md` is not servable here at all. |
 | `OPTIONS` preflights | unauthenticated by design (they carry no credentials). Explicit routes, because route resolution happens before request middleware. |
-| `WS /browserland` (producers) | token required, loopback included. Was the one gate the token never covered — and WebSockets are not CORS-gated, so any website could dial `ws://127.0.0.1:4445/browserland`, re-register a live `window_id` (kicking the real agent off with 1012) and inject fabricated terminal output. Refusal is a post-upgrade WS close **4401** (an HTTP reject would surface as an opaque 1006). A re-register whose `host` and nonzero `pid` match the entry it replaces now keeps that window's MCP access override instead of falling back to the broker default; that match is a collision heuristic, not a security boundary (both are self-reported), and the producer token is the boundary. |
+| `WS /browserland` (producers) | token required, loopback included. Was the one gate the token never covered — and WebSockets are not CORS-gated, so any website could dial `ws://127.0.0.1:4445/browserland`, re-register a live `window_id` (displacing the real agent and closing its viewers with 1012) and inject fabricated terminal output. Refusal is a post-upgrade WS close **4401** (an HTTP reject would surface as an opaque 1006). A re-register whose `host` and nonzero `pid` match the entry it replaces now keeps that window's MCP access override instead of falling back to the broker default; that match is a collision heuristic, not a security boundary (both are self-reported), and the producer token is the boundary. |
 | `POST /launch` | token required — never an open RCE on any bind. Refusal order: **401 `auth_required`**, then **503 `restarting`** while the broker quiesces, then **403 `terminals_disabled`** on a broker with `terminals: false` (#253) — checked before the body is parsed. |
-| `WS /ws`, `WS /control`, `GET /sessions`, `GET /profiles` | token required (`?token=`, `?auth=`, or `Authorization: Bearer`). Always **401 `auth_required`**, never 403: the login overlay and the taskbar host chips pop on 401 only. |
-| `GET`/`POST /profiles/config`, `GET /profiles/detect` (profile editor, #70) | browser token, same as `/file/*` and `/mcp/config`. Full commands are browser-realm only; `/profiles` and `/mcp/profiles` stay names-only. |
+| `WS /ws`, `WS /control`, `GET /sessions`, `GET /profiles` | token required (`?token=`, `?auth=`, or `Authorization: Bearer`). The HTTP routes answer **401 `auth_required`**, never 403, and the sockets close **4401**: the login overlay and the taskbar host chips pop on those only. |
+| `GET`/`POST /profiles/config`, `GET /profiles/detect` (profile editor, #70) | browser token, same as `/file/*` and `/mcp/config`. Full commands are browser-realm only; `/profiles` and `/mcp/profiles` stay names-only. `POST /profiles/config` and `GET /profiles/detect` answer **403 `terminals_disabled`** on a `terminals: false` broker (#253). |
 | `GET`/`POST`/`PUT /peer/<id>/…` (peer proxy, #252) | **two gates**, see [Peer proxy](#peer-proxy-252): browser routes take **this broker's token as the bearer** (header only — a `?token=` does not count here) **plus** the peer's own token in `X-Browserland-Peer-Token` and the pairing in `X-Browserland-Peer-Origin`; `/peer/<id>/mcp/*` takes the **peer's MCP token alone**, and only for a peer configured with `mcp: true`. `OPTIONS` is not routed (405). |
 | `POST /peer/<id>/ws-ticket`, `WS /peer/<id>/ws`, `WS /peer/<id>/control` (peer proxy sockets, #252) | the mint takes the **browser gate** above and answers a one-time ticket; the two socket routes take **only** `?ticket=` — no token of any kind — and close **4403** on a bad, expired, reused or revoked one. See [Sockets](#sockets). |
-| `GET /status/fetch` (AI-provider status proxy, #112) | browser token, same as `/info` and `/state`. One of the broker's three HTTP-library egresses (`/status/fetch`, `/update/check`, the configured peers) plus the update apply's `git fetch` subprocess: an allowlist of AI-provider Atlassian Statuspage hosts, reached by provider **id** (the client passes ids, never a URL — unknown ids are dropped, an all-unknown request is `400`). Each fetch is **https-only, no-redirect, no-proxy, `200`-only, 512 KiB-capped, 4 s timeout**, with a 60 s per-id cache; any failure degrades to an `unknown` row (never blocks the UI). **Privacy**: enabling the (default-off) `aistatus` mod is what turns this on — the broker's egress IP then becomes visible to those status hosts, so it ships disabled until you opt in. |
+| `GET /status/fetch` (AI-provider status proxy, #112) | browser token, same as `/info` and `/state`. One of the broker's three HTTP-library egresses (`/status/fetch`, `/update/check`, the configured peers) plus the update apply's `git fetch` subprocess: an allowlist of AI-provider Atlassian Statuspage hosts, reached by provider **id** (the client passes `?provider=` ids, never a URL; none means all of them, unknown ids are dropped, and an all-unknown request is **400 `no_valid_provider`**). Answers carry `Cache-Control: no-store`. Each fetch is **https-only, no-redirect, no-proxy, `200`-only, 512 KiB-capped, 4 s timeout**, with a 60 s per-id cache; any failure degrades to an `unknown` row (never blocks the UI). **Privacy**: the egress is behind the broker's own `status_fetch_enabled` gate (#189; off by default, resolved per key like the update gates: a config key owns it, else the sidecar a `POST /update/policy` grant writes — the default-off `aistatus` mod's window has a button that asks for that grant). While the gate is off the route is **503 `status_fetch_disabled`** and nothing is dialled; once on, the broker's egress IP becomes visible to those status hosts. |
 | CORS (JSON API) | `Access-Control-Allow-Origin: *` **unconditionally on every response**, including the 401 — lets the multi-host UI on another broker's origin read this one, and without it a cross-origin login probe surfaces as a fetch TypeError ("wrong password" indistinguishable from "host down"). Auth is token-in-query/header and never cookies, so `*` grants no ambient credential; the real gate is the token on every route. |
-| Response headers | `Referrer-Policy: no-referrer` (the desktop URL carries the token, so an outbound link must not leak it in `Referer`), `X-Frame-Options: DENY` + CSP `frame-ancestors 'none'` (`GET /` is public so login can bootstrap, but an attacker page must not be able to iframe the real UI and clickjack a browser that already holds a token), and CSP `script-src` — see below. |
+| Response headers | `Referrer-Policy: no-referrer` (the desktop URL carries the token, so an outbound link must not leak it in `Referer`), `X-Frame-Options: DENY` + CSP `frame-ancestors 'none'` (`GET /` is public so login can bootstrap, but an attacker page must not be able to iframe the real UI and clickjack a browser that already holds a token), and CSP `script-src` — see below. A relayed `/peer/*` answer carries the sandbox CSP `sandbox; default-src 'none'; frame-ancestors 'none'` instead (see [Peer proxy](#peer-proxy-252)). |
 
 **Third-party code (#143, #146).** The page used to pull xterm from jsdelivr and, lazily, CodeMirror from esm.sh — third-party code executing in the same origin that holds `prefs._hosts[].token` for **every** configured host, tokens that gate `/launch` and host-wide `/file/*`. Both are now vendored, and **no third-party origin executes in the page at all**:
 
 * **xterm is vendored** into `webterm/broker/vendor/` and served by the broker at `/vendor/*` (public, like `GET /` — the browser needs it to render the login page, before any token exists). There is no CDN to compromise, no SRI hash to keep in sync, and the terminal now works **offline**, which it never did before. The bytes are the exact published npm files, pinned by sha384 in `tests/test_vendor_assets.py`; an upgrade is a commit that changes both. Served from an allowlist dict, so a client-supplied name can never reach the filesystem.
 * **CodeMirror is vendored** into `webterm/broker/vendor/codemirror/` and served at `/vendor/codemirror/*` by a second route with a literal segment (so the lookup is still one dict get on a prefixed key — a name can't express a path). The text editor works offline too. See below for why it took its own generator.
-* **`script-src`** allows only `'self'` and a `'sha256-…'` for the page's single inline `<script>`. The hash is computed at startup from the assembled `INDEX_HTML` itself (`ui.inline_script_hash`), so it tracks the bundle automatically and needs no `'unsafe-inline'` — meaning an **injected** inline script cannot execute either. Nothing else is set (no `default-src`/`style-src`/`connect-src`): those would have to enumerate every inline style, the `data:` favicon, `blob:` download URLs and every federated host, each a way to break the app for no gain here.
+* **`script-src`** allows only `'self'` and a `'sha256-…'` for the page's single inline `<script>`. The hash is computed at startup from the assembled `INDEX_HTML` itself (`ui.inline_script_hash`), so it tracks the bundle automatically and needs no `'unsafe-inline'` — meaning an **injected** inline script cannot execute either. Nothing else is enforced (no `default-src`/`style-src`/`connect-src`): those would have to enumerate every inline style, the `data:` favicon, `blob:` download URLs and every federated host, each a way to break the app for no gain here. A fuller policy (#190) rides every response as `Content-Security-Policy-Report-Only` while it soaks; it reports and blocks nothing.
 
-**Why CodeMirror needed a generator (#146).** xterm was four self-contained files with exact-pinned URLs — download, hash, commit. CodeMirror 6 is ~116 modules across 40 npm packages that must share **one** instance each of `@codemirror/state`, `view` and `language`; a second concrete build of `state` throws and drops the editor to a plain `<textarea>`, while a second `view` or `language` is **silent** — syntax highlighting just stops. That is why `CM_VER` in `mods/editor/codemirror.js` uses semver **ranges**: esm.sh collapsed every range onto one build at request time. Mutable URLs meant nothing could be hashed, which is why esm.sh stayed in `script-src` after #143.
+**Why CodeMirror needed a generator (#146).** xterm was four self-contained files with exact-pinned URLs — download, hash, commit. CodeMirror 6 is about a hundred modules across 40 npm packages that must share **one** instance each of `@codemirror/state`, `view` and `language`; a second concrete build of `state` throws and drops the editor to a plain `<textarea>`, while a second `view` or `language` is **silent** — syntax highlighting just stops. That is why `CM_VER` in `mods/editor/codemirror.js` uses semver **ranges**: esm.sh collapsed every range onto one build at request time. Mutable URLs meant nothing could be hashed, which is why esm.sh stayed in `script-src` after #143.
 
 `python -m webterm.broker.vendor_codemirror` moves that guarantee from request time to **generate time**. It parses `CM_VER` (still the single source of truth for what the editor loads), crawls the graph from esm.sh keying every module by its final resolved URL, rewrites each import specifier to a relative sibling path, and **refuses to write anything if any package appears twice**. Run it by hand on upgrade; `--check` re-verifies the committed tree offline. Two details worth knowing:
 
-* It only rewrites the module **prologue**, not the whole file. `@codemirror/lang-javascript` ships completion snippets whose payload is literal JavaScript source (`p('import {${names}} from "${module}"…')`) — a file-wide regex matches inside that string and corrupts it. Static imports are top-level-only and esbuild hoists them, so the prologue is where they all are; the generator then asserts nothing package-path-shaped survives past it.
+* It does not rewrite with a file-wide regex. `@codemirror/lang-javascript` ships completion snippets whose payload is literal JavaScript source (`p('import {${names}} from "${module}"…')`), and a file-wide regex matches inside that string and corrupts it. It rewrites the module **prologue** (where esbuild puts the imports), plus any later import that starts at a statement boundary (after `;`, `}` or `{` — esm.sh's node polyfills import after declaring helpers), which keeps it off string contents; it then refuses to write a file in which any package path is left unrewritten.
 * The first run found `autocomplete`, `lang-html` and `lang-javascript` each loading **twice** — our exact pins had drifted behind what the transitive `^` ranges resolved to, so esm.sh was serving both. Those three became ranges. The assertion that caught it now runs in `tests/test_vendor_assets.py` against the committed graph.
 
 Per-file sha384s live in the generated `vendor/codemirror/manifest.json` (which is also the served allowlist); only the manifest's own hash is pinned in the test file, so an upgrade is one hand-updated constant. Like the xterm pins, that is **change-control friction, not a security guarantee** — it makes a silent change impossible, not a deliberate one.
@@ -311,12 +316,12 @@ command line, an API key printed by a config dump, or this broker's own token if
 ran `--print-token` while recording. Recordings are durable and downloadable, so:
 
 ```bash
-python -m webterm.broker --scan-recordings          # 0 = clean, 1 = found, 2 = incomplete
+python -m webterm.broker --scan-recordings          # 0 = clean, 1 = found, 2 = incomplete (wins over found)
 python -m webterm.broker --scan-recordings --json   # machine-readable
 python -m webterm.broker --scan-recordings --secret <OLD_TOKEN>   # rotated token
 ```
 
-It resolves the live `auth_token` and `mcp_token` **read-only** (auditing must never mint
+It resolves the live `auth_token` and the MCP token seed (`WEB_TERMINAL_MCP_TOKEN`, else config `mcp_token`) **read-only** (auditing must never mint
 one — that would search for a value the broker isn't even running) and streams each file,
 **base64-decoding `d` before searching**. That decode is the whole point: a plain
 `grep <token> *.blrec` finds nothing even when the token is present and returns a
@@ -329,11 +334,11 @@ stopped being findable, so a file that fails to decompress is reported as an err
 equivalent of the futile `grep` above is `zgrep` / `gzip -dc … | grep` — equally futile,
 and for the same base64 reason.
 
-**Its limits are printed on every run, including clean ones**, because a tool like this
+**Its limits are printed on every human-readable run, including clean ones** (not with `--json`), because a tool like this
 recreating the false all-clear would be worse than not having it: it finds a secret only
 where it appears as *contiguous bytes*. A secret the terminal broke up — interleaved with
 colour/cursor escapes, redrawn by the shell as you typed, echoed a character at a time —
-is not found, and a rotated secret is only searched for if passed with `--secret`. It is
+is not found, and a rotated secret is only searched for if passed with `--secret` — so is an MCP token generated in the Control Panel (it lives in `webterm_mcp.json`, not the seed); the admin tokens are never searched. It is
 read-only: recordings are archived artifacts and nothing here rewrites one.
 
 Tokens are passed to spawned agents via **env only** (never argv — visible
@@ -395,7 +400,7 @@ some broker is auth-needed / down / lease — a broker the user HID does
 not count) or `never`; hiding is a `hide-broker-chip` body class, never
 an inline display, so the node stays put as the ws-pager's anchor and
 eats no taskbar gap slot.
-Four states: green ok / red down / amber password-needed / blue lease;
+Four states: green ok / red down / amber password-needed / blue lease (plus a neutral chip while a broker's first poll is still out);
 an ok/down chip toggles that host's window visibility, while auth and
 lease chips are click-to-log-in / take-over. With two or more brokers
 the chips collapse into one worst-state aggregate badge whose click
@@ -452,8 +457,8 @@ operator names each peer in `broker_config.json`:
 
 | Gate | Credential | Refusals, in order |
 |---|---|---|
-| browser routes | `Authorization: Bearer <this broker's token>` (the header only) **and** `X-Browserland-Peer-Token: <the peer's browser token>` **and** `X-Browserland-Peer-Origin: <the origin that token was paired with>` | 401 `auth_required` (this broker's token) → 503 `proxy_unavailable` → 404 `unknown_peer` → 404 `peer_hop_refused` / `not_relayed` → 401 `auth_required` (no peer token) → **409 `peer_origin_changed`** (the pairing header is missing or names another origin) → 400 `bad_scope` (a repeated scope header) → 503 `peer_busy` |
-| `/peer/<id>/mcp/*` | `Authorization: Bearer <the peer's MCP token>` and nothing of this broker's; `X-Browserland-Peer-Origin` optional | 401 `auth_required` (no bearer — checked before any lookup) → 404 `unknown_peer` (also for a peer without `mcp: true`) → 503 `proxy_unavailable` → 404 `not_relayed` → **409 `peer_origin_changed`** (only when the pairing header is sent and names another origin) → 400 `bad_scope` → 413 `body_too_large` / 400 `bad_length` / 408 `body_timeout` (the body is read whole first) → 503 `peer_busy` |
+| browser routes | `Authorization: Bearer <this broker's token>` (the header only) **and** `X-Browserland-Peer-Token: <the peer's browser token>` **and** `X-Browserland-Peer-Origin: <the origin that token was paired with>` | 401 `auth_required` (this broker's token) → 503 `proxy_unavailable` → 404 `unknown_peer` → 404 `peer_hop_refused` / `not_relayed` → 401 `auth_required` (no peer token) → **409 `peer_origin_changed`** (the pairing header is missing or names another origin) → 400 `bad_scope` (a repeated scope header) → 413 `body_too_large` / 400 `bad_length` / 408 `body_timeout` (only a GET or other non-POST/PUT that carries a body, which is drained and dropped) → 503 `peer_busy` |
+| `/peer/<id>/mcp/*` | `Authorization: Bearer <the peer's MCP token>` and nothing of this broker's; `X-Browserland-Peer-Origin` optional | 401 `auth_required` (no bearer — checked before any lookup) → 404 `unknown_peer` (also for a peer without `mcp: true`) → 503 `proxy_unavailable` → 404 `peer_hop_refused` / 404 `not_relayed` → **409 `peer_origin_changed`** (only when the pairing header is sent and names another origin) → 400 `bad_scope` → 413 `body_too_large` / 400 `bad_length` / 408 `body_timeout` (the body is read whole first) → 503 `peer_busy` |
 
 Every refusal happens before anything is dialed. Browser-gate bodies are
 `{"ok": false, "error": …}`; MCP-gate bodies are `{"error": …}`, the MCP
@@ -548,7 +553,8 @@ method (`GET`) is read and dropped, never forwarded.
 exactly one
 `X-Browserland-Scope`, `X-Webterm-Admin` only when the caller sent it and
 only on the browser gate, `X-Browserland-Mcp-Admin` only on the MCP gate, and the one `Authorization` this broker sets (the
-peer's token). The upstream client adds no headers of its own (no
+peer's token), plus `Accept-Encoding: identity`, because the relay passes the
+peer's bytes through untouched. The upstream client adds no headers of its own (no
 `User-Agent`) and keeps no cookies. This broker's own bearer, the peer-token and pairing headers,
 `Cookie`, `Host`, `Origin`, `X-Forwarded-*` and every hop-by-hop header never
 cross, and `token` / `auth` are dropped from the forwarded query. Back:
@@ -583,6 +589,8 @@ dropped connection once the answer has started); a recording download
 0.6 Mbit/s. `Range` and `If-None-Match` are not forwarded: the peer answers
 a recording whole, with no partial answer and no ETag. Connect timeout 2.5 s (under the page's 3 s fetch deadline),
 read timeout 30 s (past the 15 s `/mcp/read` wait and the 10 s desktop relay).
+A dial that fails any other way (connection refused, reset, a transport
+error) answers 502 `peer_unreachable`.
 Bodies stream both ways, one chunk at a time — a 256 MiB recording is never
 held whole; a body that dies half-way drops the connection rather than
 arriving short. Nothing is retried. Log lines name the peer **id**, the
@@ -681,13 +689,21 @@ address).
 **Install** (for running *and* testing):
 
 ```bash
-python3 -m venv .venv
-.venv/bin/pip install -e ".[dev,pyte]"
+python3 -m venv .venv          # needs Python 3.10+; else e.g. python3.10 -m venv .venv
+.venv/bin/pip install -e ".[dev,pyte,proxy,mcp]" sanic-testing
 ```
 
+The tests need more than the `dev` extra: most use Sanic's test client
+(`sanic-testing`, which no extra lists), the peer-proxy tests import `httpx`
+(the `proxy` extra), and the MCP-server tests skip without `mcp`.
+
 Zero-setup alternative: `launchers/run-broker.sh` / `run-agent.sh`
-bootstrap a venv with the runtime deps on first run — fine for running,
-but they don't install pytest, so use the editable install for testing.
+bootstrap a venv with the runtime deps on first run, using whatever `python3`
+is on `PATH` (it must be 3.10+) — fine for running,
+but they don't install pytest or any extra, so use the editable install for
+testing. Both use the same `.venv` and install only when they create it, so
+run `run-broker.sh` first: a venv that `run-agent.sh` created holds only
+`websockets`, and the broker then fails to import `sanic`.
 
 **Config**: copy `broker_config.linux.example.json` to
 `broker_config.json` (or point `$WEB_TERMINAL_CONFIG` at it). Default
@@ -703,8 +719,11 @@ to choose the value yourself, or let the broker mint one into
 the token, then `systemctl daemon-reload && systemctl enable --now ...`.
 Caveats: the `bash -l` profile sources the service user's login profile
 (use the `sh` profile if that produces noise), and `/launch`-spawned
-agents are session leaders that survive broker restarts — they
-re-register within ~10 s of the broker coming back.
+agents are session leaders that survive an in-app broker restart (the
+supervisor stays up) — they re-register within ~10 s of the broker coming
+back. `systemctl stop` / `restart` of the unit is different: the unit sets no
+`KillMode=`, so systemd's default stops every process in its control group,
+agents included.
 
 **Tests on Linux**: `python -m pytest tests -q` → the full suite passes;
 the Windows-ConPTY e2e suites skip on Linux. This
@@ -717,7 +736,12 @@ deploying.
 Producer → broker: `hello` (required first frame; same `window_id`
 replaces), `title`, `resized` as JSON text; raw ANSI output **and**
 snapshots as unframed binary. Broker → producer: `input`, `resize` (reply
-`resized`), `snapshot_please` (reply one binary full redraw). Browser
+`resized`), `snapshot_please` (reply one binary full redraw). The full set
+lives in `webterm/protocol.py`: a producer also sends `agent` (the detected
+foreground agent), `cwd`, `mode` (DECCKM) and `exit`, and the broker's
+request/reply pairs are `procs_please`/`procs`, `kill`/`killed`,
+`git_status_please`/`git_status`, `screen_text_please`/`screen_text`,
+`reset_please`/`reset_done` and `flush_input_please`/`flush_input_done`. Browser
 attach: broker sends `resized` *before* requesting the snapshot. Snapshots
 start `ESC[0m ESC[2J ESC[H` — deliberately no `ESC c`/`ESC[3J`, since
 already-attached browsers receive them too — and end with a DEC-mode
@@ -858,7 +882,10 @@ masks that broker (remote), as a lost lease does.
 ### The /control lease channel (#248)
 
 `WS /control` carries the single-active-browser lease for one browser profile
-(`?clientId=<lease id>`). Frames the page sends: `{"type": "become_active"}`,
+(`?clientId=<lease id>`; without one the socket closes **4400**, without the
+token **4401**). The first socket to connect while nobody holds the lease takes
+it (a new `gen`); the lease is released only when the holder's last `/control`
+socket closes, and nobody else is promoted then. Frames the page sends: `{"type": "become_active"}`,
 `{"type": "ping", "n": <int>}` and `desktop_result` (the answers to a relayed desktop op). Frames it gets:
 
 * **`{"type": "status", "active": <bool>, "activeClientId": <str|null>, "gen":
@@ -933,7 +960,8 @@ UI and this API, not this document, so editing these docs needs no restart.
 ### Enabling MCP & the token
 
 MCP needs **both** the master `enabled` flag **and** a token. With either
-missing every `/mcp/*` request is **403 `{"error":"mcp_disabled"}`**.
+missing every MCP-token `/mcp/*` request is **403 `{"error":"mcp_disabled"}`**
+(the browser-realm `/mcp/config` below still answers, so you can turn it on).
 
 Get a token any of three ways (precedence **env > sidecar > config seed**):
 
@@ -1041,8 +1069,10 @@ only accepted channel. A **repeated** admin header is refused like a repeated
 scope header (**403 `admin_required`** — fail closed rather than silently
 picking one).
 The refusal ladder on every token route is fixed order:
-`mcp_disabled` → 401 `auth_required` → 400 `bad_scope` → 403 `admin_required`
-(the header is present but wrong) → the route's own checks. A header sent
+`mcp_disabled` → 401 `auth_required` → 400 `bad_scope` → 400
+`admin_token_in_url` (the credential in the query string) → 403
+`admin_required` (the header is present but wrong) → the route's own checks;
+the two admin steps exist only while an admin token is configured. A header sent
 while no admin token is configured is **ignored** (that caller is a plain
 non-admin, and `/mcp/info` answers `admin: false`); an admin-only operation
 called without admin also answers 403 `admin_required`. CORS: the header name
@@ -1091,9 +1121,9 @@ browser keys the answers it has given on host, run and rid (#250).
   `args.visible` — the int ids of the caller's visible windows on this broker
   (effective mode ≠ `off`, in scope), computed at relay time; an admin's frame
   carries `null`. The browser refuses `unknown_window` unless every window
-  the op **affects** — the named window, plus the whole column for
-  `move_column`/`set_width`, plus both windows' columns for `tab_into`/
-  `split` — is in that set, and the broker re-checks every **named** id
+  the op **affects** — the named window, plus its whole column while it is
+  tiled for every op except `focus`, plus both windows' columns for
+  `tab_into`/`split` — is in that set, and the broker re-checks every **named** id
   before relaying, answering the identical **404 `unknown_or_off`** bytes.
   `get` for a non-admin keeps only rows whose id is in the visible set (the
   broker re-filters rows against its own registry as a belt: identity and
@@ -1109,17 +1139,26 @@ browser keys the answers it has given on host, run and rid (#250).
   `move`/`color`/`stack`/`unstack` for order, colour and stacks) are
   forwarded to the mod's `ctx.commands`; the mod being off/absent answers
   **200 `{"ok": false, "reason": "inactive"|"absent"}`**, not an error.
+  `workspaces:list` answers the workspaces (each with its `color` and
+  `stack`), the active index, the `stacks` and the `palette` a colour must
+  come from. `rename`, `move` and `color` address a workspace by `index` or a
+  stack by `stack` (exactly one); `move` takes `direction` `left`/`right`;
+  `color` takes a `palette` colour, or `null`/`""`/`"none"` to clear
+  (anything else is `bad_args`); `stack` takes `index` and `target`;
+  `unstack` takes `index`. A desktop tab loaded before its broker gained an
+  op (opened before an update and not reloaded since) does not know that op
+  and answers it **400 `bad_op`**, the same bytes as the broker's own
+  allowlist refusal: reload that tab.
 
 **`GET /mcp/desktop`** — op `get`; answers `200 {"ok": true, …snapshot}`.
 The snapshot (as the lease-holding browser produces it, after the broker's
 registry re-identification) carries `viewport`, `mode`, `focused_column`,
 `workspaces` + `active_workspace` (`null` with the mod off), `home` (whether
-that browser's home is this broker), and one row per live window: `key`,
-`id` (an int for this broker's windows, `null` for app/foreign windows),
-`title`, `tiled`, `column`, `row`, `tabIndex`, `width_preset` (+`widthFrac`
+that browser's home is this broker), and one row per live terminal of this broker (app windows and other hosts'
+windows are left out): `id` (an int), `title`, `kind`, `tiled`, `column`, `row`, `tabIndex`, `width_preset` (+`widthFrac`
 for a custom width), `tabbed`/`split`, `minimized`, `workspace`, and
 `geometry` (`{x,y,w,h}` when floating — **per-browser pixel geometry, as that
-browser sees it**; never stored on the broker) or `null` when tiled.
+browser sees it**; never stored on the broker; absent when tiled).
 Every top-level field is rebuilt and type-checked broker-side — `viewport`
 ints, `mode` a short string, `focused_column`/`active_workspace` int or null,
 `home` a bool, `workspaces` a bounded list of small typed rows or null — so
@@ -1133,8 +1172,9 @@ sent one. A bad value drops that key, never the row, so an older page's
 snapshot keeps its exact shape.
 
 **`POST /mcp/desktop`** — body `{"op": …, "args": …}` with the op allowlist
-above (else **400 `bad_op`**); op-specific arg errors answer **400
-`bad_args`**. The browser's own error codes map as:
+above (else **400 `bad_op`**; a body that is not a JSON object is **400
+`bad_json`**); op-specific arg errors answer **400 `bad_args`**. Success is
+**200 `{"ok": true, "value": …}`** with the op's own answer as `value`. The browser's own error codes map as:
 
 | browser `error` | HTTP | body |
 |---|---|---|
@@ -1172,7 +1212,7 @@ effective mode to permit them.
 | `POST /mcp/desktop` | `allow_desktop` | one desktop op (#244) |
 
 **`GET /mcp/info`** →
-`{"ok":true,"allow_launch":false,"terminals":true,"default_mode":"off","version":"0.8.0+ba4b62e",
+`{"ok":true,"allow_launch":false,"terminals":true,"default_mode":"off","version":"1.0.0+ba4b62e",
 "scope":null,"admin":false,"window_edit":true,"allow_desktop":false}`.
 `terminals` (#253) is `false` on a broker that hosts no terminals: every launch
 is refused with `terminals_disabled` whatever `allow_launch` says. Absent from an
@@ -1188,8 +1228,9 @@ mcptool reads as "not admin" and fails closed on. `window_edit` (#243) and
 `allow_desktop` (#244) advertise `POST /mcp/window` and the desktop relay the
 same way; a flag absent from an older broker reads as false.
 
-**`GET /mcp/terminals`** → an array; windows whose effective mode is `off` are
-omitted, and so are windows outside the caller's declared scope. `agent` is the
+**`GET /mcp/terminals`** → an array; for a non-admin caller, windows whose
+effective mode is `off` are omitted, and so are windows outside the caller's
+declared scope (an admin, #245, gets every window — see **Reach** above). `agent` is the
 detected foreground-agent name (`""` when none), `kind` the producer kind
 (`"agent"` vs a non-agent `"terminal"`), `mode` the effective access mode,
 `scope` the window's scope tag (`null` when untagged). `version` is the
@@ -1210,7 +1251,7 @@ now (see Terminal control); MCP input is not gated by it:
 ```json
 [{"id":4503603655475937,"title":"bash","host":"JC-SERVER","cwd":"/home/me",
   "agent":"","kind":"agent","cols":80,"rows":24,"mode":"read","scope":null,
-  "version":"0.8.0+ba4b62e","stale":false,"app_cursor":false,"pace_ms":0,
+  "version":"1.0.0+ba4b62e","stale":false,"app_cursor":false,"pace_ms":0,
   "controlled":false,"pyte":true}]
 ```
 
@@ -1226,6 +1267,8 @@ map (fg/bg/reverse) so a color-only change is observable (#128).
 {"ok":true,"id":4503603655475937,"cols":80,"rows":24,"text":"<screen lines>\n...","content_hash":"…","stable_hash":"…","idle_ms":0}
 ```
 
+Every read also carries `alt_screen` (the app is on the alternate screen),
+`app_cursor` (DECCKM) and `cursor` (the cursor position the agent reported).
 `content_hash` is a stable 128-bit digest of the rendered text (#26).
 `stable_hash` (#135) is the same digest with the HARDWARE-cursor cell masked to a
 sentinel, so a cursor BLINK in place (the cell toggling between the block glyph
@@ -1323,8 +1366,8 @@ broker has `terminals: false` (#253, checked first, whatever `allow_launch` says
 then requires `allow_launch` (else **403 `launch_disabled`**).
 Body reuses the `/launch` shape plus an MCP-only `mode`: `{"profile": <str>,
 "cols": 80, "rows": 24, "title": <str>, "cwd": <str>,
-"mode": "off"|"read"|"readwrite"}`, all optional (dims default 80×24, `profile`
-defaults to the broker default; `cwd` must be an existing dir; an invalid
+"mode": "off"|"read"|"readwrite"}`, all optional (dims default 80×24 and are clamped to
+1–1000, `title` is cut to 256 characters, `profile` defaults to the broker default; `cwd` must be an existing dir; an invalid
 `mode` is **400 `bad_mode`**, scoped or not, and `null` counts as absent).
 Response is the launcher's:
 
@@ -1360,7 +1403,8 @@ Only a row write that fails, or a retry whose fresh id collides again, is
 **`POST /mcp/window`** — body `{"id": <int>, "handle"?: <str>, "scope"?:
 <str>|null, "mode"?: "off"|"read"|"readwrite"|null}` (#243). Sets the scope
 and/or MCP mode of one window; an absent key leaves its field, an explicit
-`null` clears it (exactly `/session/mcp`'s body rules). Two paths, tried in
+`null` clears it (`/session/mcp`'s body rules, except that an empty `scope`
+string is **400 `bad_scope`** here: clear a scope with `null`). Two paths, tried in
 order:
 
 * **handle** (preferred, admin included): the row must carry an `owner`, the
@@ -1369,7 +1413,8 @@ order:
   off/out-of-scope filter — an owner can set its window to `off`, or to a
   scope it does not hold, and undo it. A matching-handle write **keeps** the
   owner.
-* **no handle**: requires the admin credential; the write targets any window
+* **no handle**: requires the admin credential (a non-admin call without a
+  handle gets the same 404 as a failed handle); the write targets any window
   with a live entry or a stored row, and **clears** the old owner (a stale
   agent handle cannot undo an admin decision) while stamping the window as
   admin-driven (the taskbar badge).
@@ -1393,15 +1438,18 @@ its first `hello`) is editable by its owner. `GET /mcp/info` answers
 |---|---|---|
 | 403 | `mcp_disabled` | feature disabled or no token configured |
 | 401 | `auth_required` | missing/invalid MCP token |
-| 400 | `bad_scope` | `X-Browserland-Scope` is not a valid scope name, or is sent more than once (so a proxy that adds its own copy makes every call a 400); every token route, checked after mcp_disabled and the token. An empty value is not refused: it means unscoped, which sees every window its mode allows |
+| 400 | `bad_scope` | `X-Browserland-Scope` is not a valid scope name, or is sent more than once (so a proxy that adds its own copy makes every call a 400); every token route, checked after mcp_disabled and the token. An empty value is not refused: it means unscoped, which sees every window its mode allows. Also `POST /mcp/window` with a body `scope` that is not a valid name or `null` |
 | 400 | `bad_json` | body is not a JSON object |
-| 400 | `bad_id` | `id` missing or not an integer |
+| 400 | `bad_request` | `/mcp/launch` body is valid JSON but not an object |
+| 400 | `bad_id` | `id` missing or not convertible to an integer (`int()`: `"12"` and `7.5` are accepted and converted) |
 | 404 | `unknown_or_off` | no such window, or its effective mode is `off`, or it is outside the caller's declared scope; on `POST /mcp/window` (#243) every handle-path failure answers these same bytes, so ids cannot be probed |
 | 400 | `bad_data` | `/mcp/input` `data` is not a string |
 | 403 | `read_only` | `/mcp/input` on a window not in `readwrite` |
 | 413 | `too_large` | `/mcp/input` payload > 256 KiB |
-| 400 | `bad_pace` | `/mcp/pace` `pace_ms` missing or not an integer |
-| 502 | `no_producer_rpc` | `/mcp/read` · `/mcp/reset` · `/mcp/flush` producer did not answer (non-agent / timeout) |
+| 400 | `bad_pace` | `/mcp/pace` `pace_ms` missing or not convertible to an integer |
+| 400 | `bad_regex` | `/mcp/read` `wait_for_regex` does not compile (the body carries `detail`) |
+| 400 | `conflicting_wait` | `/mcp/read` with more than one of `wait_for_change` / `wait_for_text` / `wait_for_regex` / `wait_for_idle` |
+| 502 | `no_producer_rpc` | `/mcp/read` · `/mcp/reset` · `/mcp/flush` producer did not answer (non-agent, timeout, too many requests already in flight on that window, or the producer disconnected) |
 | 502 | `reset_failed` | `/mcp/reset` agent could not clear its render buffer |
 | 502 | `flush_failed` | `/mcp/flush` agent could not flush its pending input |
 | 403 | `terminals_disabled` | `/mcp/launch` on a broker with `terminals: false` (#253); checked before `launch_disabled` |
@@ -1409,8 +1457,8 @@ its first `hello`) is editable by its owner. `GET /mcp/info` answers
 | 400 | `unknown_profile` | `/mcp/launch` profile not in config |
 | 400 | `bad_dims` / `bad_cwd` / `cwd_not_dir` | `/mcp/launch` bad `cols`/`rows`/`cwd` |
 | 429 | `too_many_pending_launches` | `/mcp/launch` backpressure |
-| 400 | `bad_mode` | `/mcp/launch` `mode` is not `off`/`read`/`readwrite` (or `null`) |
-| 500 | `spawn_failed` / `agent_exited_early` | `/mcp/launch` agent failed to start |
+| 400 | `bad_mode` | `/mcp/launch` `mode` is not `off`/`read`/`readwrite` (or `null`); `POST /mcp/window` with such a `mode`, or with neither `mode` nor `scope`; `POST /mcp/knobs` with such a `default_mode` |
+| 500 | `spawn_failed` / `agent_exited_early` | `/mcp/launch` agent failed to start (`spawn_failed: <reason>` carries the OS error after the colon; `agent_exited_early` adds the agent's `returncode`) |
 | 500 | `prespawn_failed` | `/mcp/launch`: the new window's row could not be written, or the one retry's fresh id also had a stored row; nothing was spawned |
 | 400 | `admin_token_in_url` | an MCP admin credential was sent in the URL query string (#245) — the header is the only accepted channel, and the refusal holds even when the header is also correct |
 | 403 | `admin_required` | the `X-Browserland-Mcp-Admin` header is present but wrong, or an admin-only operation was called without admin (#245) |
@@ -1423,6 +1471,8 @@ its first `hello`) is editable by its owner. `GET /mcp/info` answers
 | 409 | `lost_lease` | the browser lost the control lease mid-op. `dispatched: false`: the op was never sent, so nothing was applied; `dispatched: true`: it may have applied, so check before retrying (#250) |
 | 409 | `needs_confirm` | `workspaces:remove` of a non-empty workspace without `force: true` — the body carries the live window `count` |
 | 409 | `last_workspace` | the last workspace cannot be removed |
+| 404 | `unknown_peer` | through a broker's `/peer/<id>/mcp` prefix: no peer `<id>`, or it is not configured with `mcp: true` (#252) |
+| 503 | `proxy_unavailable` | through a broker's `/peer/<id>/mcp` prefix: that broker lacks the `proxy` extra (#252) |
 | 409 | `peer_origin_changed` | through a broker's `/peer/<id>/mcp` prefix: the mcptool host's `peer_origin` is not the address that broker now dials for the peer (#252) |
 | 502 | `desktop_op_failed` | the browser's desktop op raised |
 | 400 | `bad_op` / `bad_args` | `/mcp/desktop` op outside the allowlist / op arguments invalid |
@@ -1477,8 +1527,11 @@ knobs, validated before any write: an unknown key — in particular `token`,
 the booleans must be real JSON booleans (a string `"false"` is truthy junk →
 **400 `bad_value`**, not coerced: the browser realm's `/mcp/config` keeps its
 historical coercion as pinned wire). A non-admin call is **403
-`admin_required`** before any validation. The write shares `/mcp/config`'s
-locked sidecar writer, so the two routes never interleave.
+`admin_required`** before any validation; a body that is not a JSON object is
+**400 `bad_json`**, and a `default_mode` outside the three modes **400
+`bad_mode`**. The write shares `/mcp/config`'s locked sidecar writer, so the
+two routes never interleave; a failed sidecar write answers **500** with the
+OS error as `error`.
 
 **`POST /session/mcp`** — body `{"id": <int>, "mode": "off"|"read"|"readwrite"|null,
 "scope": <str>|null}`, both keys optional →
@@ -1545,12 +1598,32 @@ during the first 10 minutes after the broker starts (every window gets that
 long to reconnect). After that, each write drops rows whose window is not
 connected and that were not seen for 7 days, then, while more than 1000 rows
 remain, the oldest rows whose window is not connected (a connected window's
-row is never dropped). A missing, unreadable or wrong-shaped file starts the
-store empty and a malformed row is dropped, both logged; the next change
+row is never dropped). A missing, unreadable, wrong-shaped or over-8-MiB file
+starts the store empty and a row with a bad `scope`, `mode`, `pid`, `host` or
+`seen` is dropped, both logged (a bad `owner` or `admin_set` alone is reset to
+`null` and the row kept); the next change
 rewrites the file.
 
 **Precedence.** Token: env `WEB_TERMINAL_MCP_TOKEN` > sidecar `token` > config
 `mcp_token`. Effective mode: per-window override > global `default_mode`.
+
+**The Control Panel's per-host tabs (#255).** The Control Panel edits these
+routes, the host's `/state` settings and `/profiles/config` for one host at a
+time: the host of the open tab, held as `settingsTarget` (the Browser tab
+keeps the previous host's target). Two seams are safe by construction rather
+than by a check, and a change there must keep them so. First, four families
+of writers resolve `settingsTarget` alone when they fire, with no tab check:
+the MCP access settings (`saveMcpConfig`), the size / strip / close / confirm
+/ snap / slide / tiling inputs, the default-profile select, and keybinding
+Set / Clear. While a remote tab loads, the target is `null` and they do
+nothing; on the Browser tab it is still the previous host, and they are safe
+only because their pane is hidden there. Second, only a tab switch closes an
+open profile Add / Edit dialog (`cancelProfileDialog`, called from
+`blankHostSections`); removing its host or closing the Control Panel leaves
+it open. Its Save then goes through `profileHostIsCurrent`: after a removal
+the open tab has fallen back to the local host, so the save is refused; after
+a Control Panel close the tab still names the dialog's host, so the save
+lands there, as it would have with the panel open.
 
 ### Launch-profile editor (browser `auth_token`-gated) — #70
 
@@ -1562,7 +1635,7 @@ only**, so an MCP/AI agent still can't read a command or define a profile.
 
 **`GET /profiles/config`** → the **full** objects for this host:
 `{"ok":true,"default_profile":"cmd","profiles":{"cmd":{"command":[...],"title":...,
-"cwd":...}},"os":"windows|posix","source":"config|sidecar","exists":{"cmd":true}}`.
+"cwd":...,"color":...}},"os":"windows|posix","source":"config|sidecar","exists":{"cmd":true}}`.
 `exists[name]` is `shutil.which(command[0]) is not None` (a red flag for a
 shell that isn't installed).
 
@@ -1575,20 +1648,23 @@ the live launcher is swapped — **no restart**. Returns the GET shape. Errors
 `too_many_profiles` (> 200), `bad_name` (empty / > 64 chars / control chars /
 outside `[A-Za-z0-9 ._+-]`), `bad_profile`, `bad_command` (not a non-empty list
 of non-empty control-char-free strings), `command_too_long`,
-`command_token_too_long`, `bad_title`/`title_too_long`, `bad_cwd`/`cwd_too_long`,
-`default_not_member`. An empty `default_profile` resolves to the first profile.
+`command_token_too_long`, `bad_title`/`title_too_long`, `bad_cwd`/`cwd_too_long`, `bad_color` (a `color`
+that is not `#rrggbb`, #115), `bad_default` (`default_profile` not a string),
+`default_not_member`, and **403 `terminals_disabled`** on a `terminals: false`
+broker (#253). An empty `default_profile` resolves to the first profile.
 
 **`GET /profiles/detect`** → read-only environment scan seeding the editor:
 `{"ok":true,"suggestions":[{"name","title","command","exists"}]}`. Windows lists
 WSL distros (`wsl.exe -l -q`); POSIX lists installed `bash`/`zsh`/`fish`/`sh`.
-Never errors on a missing tool — the list is just empty. Runs off the event loop.
+Never errors on a missing tool — the list is just empty; a `terminals: false`
+broker answers **403 `terminals_disabled`** (#253). Runs off the event loop.
 
 **Sidecar `webterm_profiles.json`** — the durable profile set, written atomically
 next to the `/state` store (default `<state_path dir>/webterm_profiles.json`;
 override with config `profiles_state_path`). Schema:
 
 ```json
-{"profiles": {"<name>": {"command": ["..."], "title": null, "cwd": null}},
+{"profiles": {"<name>": {"command": ["..."], "title": null, "cwd": null, "color": null}},
  "default_profile": "<name>"}
 ```
 
@@ -1600,9 +1676,13 @@ catalog + the security rationale: **[[Launch-Profiles]]**.
 ### Mods (browser `auth_token`-gated) — #157 / #163 / #172
 
 The desktop's mod system. Authoring contract, the `ctx` API and the trust model:
-**[[Writing-a-Mod]]**. All of these are **`serve_ui`-gated** — a node
+**[[Writing-a-Mod]]**. All of these except `POST /mods/policy` are **`serve_ui`-gated** — a node
 (`serve_ui: false`) registers none of them and reports `mods: []` — and, like
-`/mcp/config`, they take the **browser** token, never the MCP one. They are
+`/mcp/config`, they take the **browser** token, never the MCP one. With a
+config `admin_token` set (#191), install, uninstall, rescan and policy also
+need it in the `X-Webterm-Admin` header (**403 `admin_required`** without it,
+**400 `admin_token_in_url`** if it rides the query); `/mods/installed` needs
+the page token only. They are
 deliberately **not** lease-gated: this is broker configuration, and the point is
 being able to administer a broker somebody else is using right now.
 
@@ -1611,9 +1691,12 @@ and can reach `/file/*`, `/session/*`, `/state` and `/mcp/*` directly; `ctx`
 grants it nothing it lacks. So the trust event is the **token-gated install**,
 not the fetch that follows.
 
-**`POST /mods/policy`** — this broker's mod *pins*, `{modId: bool}`, applied to
-every browser that loads its page (an absent id leaves the choice to that
-browser). Stored in the `webterm_mod_policy.json` sidecar beside the `/state`
+**`POST /mods/policy`** — a patch of this broker's mod *pins*,
+`{"set": {modId: true|false|null}}` (`null` clears a pin), applied to every
+browser that loads its page (an absent id leaves the choice to that browser).
+Answers `{"ok":true,"policy":…}`; refuses `bad_set` (400, not a non-empty
+object), `too_many` (413, over 256 pins), `bad_mod_id` and `bad_pin` (400),
+all before any write. Stored in the `webterm_mod_policy.json` sidecar beside the `/state`
 store (override with config `mod_policy_path`); reported by `GET /info` as
 `mod_policy`. Applies on the next page load.
 
@@ -1624,8 +1707,11 @@ validated **entirely in memory** before a byte is written. The mod id must match
 un-prefixed namespace is reserved for shipped mods). `manifest.scripts` is a
 required non-empty list of `.js` names; `entry` and every other unknown key are
 **rejected**, not ignored. Files are text only (`.js`/`.css`/`.md`), UTF-8,
-BOM-free, newline-terminated, ≤ `ui._MAX_LINES` lines; a `.css` may not
-`@import` or reference an absolute `url(http…)`. Caps: 32 mods, 32 files/mod,
+BOM-free, newline-terminated, ≤ `ui._MAX_LINES` lines; a `.css` may not use
+`@import`, contain `http://` or `https://` anywhere outside a comment, or start
+a `url()` argument or string with `//`. A manifest `permissions` list (from
+`clipboard`, `egress`, `file`, `remote-admin`, `session`, #193) must declare
+what the source uses. Caps: 32 mods, 32 files/mod,
 256 KiB/file, 512 KiB/mod. Returns
 `{"ok":true,"id","gen","replaced","adopts_existing_state":{"mod_store","pin"},
 "mod":{…},"applies":"next_page_load"}`. Errors (each distinct): `too_large`
@@ -1633,7 +1719,8 @@ BOM-free, newline-terminated, ≤ `ui._MAX_LINES` lines; a `.css` may not
 (409), `bad_file_name`, `reserved_file_name`, `too_many_files`, `file_too_large`
 (413), `total_too_large` (413), `bad_encoding`, `bad_scripts`, `bad_styles`,
 `bad_requires`, `bad_manifest_field`, `unknown_manifest_key`,
-`css_external_reference`, `too_many_mods` (409), `write_failed` (500).
+`css_external_reference`, `undeclared_capability` (the source uses what
+`permissions` omits), `too_many_mods` (409), `write_failed` (500).
 
 **`POST /mods/uninstall`** — `{"id": "x-notes", "purge": false}`. `purge:true`
 also clears this broker's `/mod-store/<id>` and its pin (lock order
@@ -1743,7 +1830,7 @@ thin stdio wrapper that maps each endpoint above to an MCP tool (`mcp_info`,
 with the MCP token.
 
 ```bash
-pip install -e ".[mcp]"                      # needs Python >=3.10 (the mcp SDK)
+pip install -e ".[mcp]"                      # Python >=3.10, like the rest of webterm
 claude mcp add browserland --env BROWSERLAND_MCP_TOKEN=… -- python -m webterm.mcptool
 ```
 
@@ -1768,9 +1855,16 @@ error paths and preflights, sanic-ext neutralized, relay invariants,
 (token bootstrap/mint/adopt, a router-enumerating guard that every non-public
 route answers 401 `auth_required`, and the WS 4401 gates on loopback),
 non-loopback auth negatives + CORS positives via the box's LAN IP, plus the
-newer surfaces: the MCP tools (read/reset/flush/pace),
-the file API, session recording, the status-fetch proxy, the textgrid
-fallback renderer, and UI asset assembly.
+newer surfaces: the MCP tools (read/reset/flush/pace, scopes, launch handles
+and `/mcp/window`, the admin credential, the desktop relay), broker roles,
+terminal control and the `/control` lease, `/state` sync, update check/apply,
+restart and the supervisor, the peer proxy and its sockets, mod install and
+policy, the admin gate, the CSP and egress pins, the host registry, the
+workspaces mod, the file API, session recording, the status-fetch proxy and
+its gate, the textgrid fallback renderer, and UI asset assembly. The
+`playwright_*.py` files are live-browser scripts, not part of the pytest run.
+The test dependencies are listed under [Linux deployment](#linux-deployment)
+(`sanic-testing` is not in the `dev` extra).
 
 `pyte` is optional: `pip install pyte`. It is required only for
 `--snapshot-mode pyte` (`raw` starts without it), but installing it also

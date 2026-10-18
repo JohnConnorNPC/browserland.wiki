@@ -117,7 +117,8 @@ The rules that shape it:
 malformed declaration (no object, no string `id`, no function `init`) or a
 duplicate id. Fields it normalizes: `version` (non-string → `'0'`),
 `ctxVersion` (non-number → `null`, meaning "pin nothing"), `tiers` and
-`requires` (non-arrays → `[]`, non-string members dropped), `defaultEnabled`
+`requires` (non-arrays → `[]`, non-string members dropped, and empty strings
+too for `requires`), `defaultEnabled`
 (anything but literal `false` → `true`).
 
 ---
@@ -160,12 +161,16 @@ Field by field:
 - **`version`, `title`, `description`** — catalog text. `title` falls back to
   the id. These are what another broker's Control Panel shows when it edits this
   broker's mod pins, so write `description` for an operator, not for yourself.
-- **`ctxVersion`** — informational in `mod.json`. The one that *acts* is the
-  number in `registerMod`: a mismatch with the loader's
+- **`ctxVersion`** — informational in `mod.json`. The install validator does
+  check an installed mod's copy: absent, it is stored as `1`, and a value that
+  is not an integer is refused (`bad_manifest_field`, "ctxVersion must be an
+  int"). Neither the shipped nor the installed copy is what the loader checks.
+  The one that *acts* is the number in `registerMod`: a mismatch with the loader's
   `window.__mods.ctxVersion` makes `initMod` refuse the mod outright, and
   omitting it means "pin nothing". The contract is at `1`, and every capability
   added to `ctx` since has been additive — so **feature-detect**
-  (`if (ctx.theme)`) rather than declaring a higher number.
+  (`if (ctx.theme)`) rather than declaring a higher number. Within 1.x,
+  `ctxVersion` stays 1, with additions only ([[Upgrading#what-10-promises]]).
 - **`defaultEnabled`** — `false` ships the mod off until the operator opts in.
   Absent means on. Mirrored in `registerMod`. For an **installed** mod this
   field is accepted and then ignored: the broker always reports
@@ -192,9 +197,10 @@ Field by field:
   §11.5.
 - **`help`** — `slug` / `label` / `order` / `icon` for the in-app Help section
   (§10). All optional; slug defaults to the mod id, label to `title`, order to a
-  computed value after the wiki pages.
+  computed value after the wiki pages. An installed mod may send `slug`, but
+  the validator drops it: an installed mod's section slug is always its id.
 - **`entry`** — **inert.** Every shipped manifest declares it, and the test suite
-  pins its value for each one, but **no runtime code reads it.** What actually
+  pins its value for most of them, but **no runtime code reads it.** What actually
   loads is `ui._MODS`, an explicit list of `mods/<id>/<file>.js` paths. Editing
   `entry` changes nothing. (The `editor` mod ships *two* scripts, `codemirror.js` and
   `editor.js`, which is exactly the case a single `entry` cannot express.)
@@ -208,8 +214,13 @@ Field by field:
   install validator (`unknown_manifest_key`), so a typo is loud rather than
   silent.
 
-Note what is *not* in `mod.json`: **`tiers`**. It lives only in the
-`registerMod` call, and `ui.mod_catalog()` deliberately does not report it.
+Note what is *not* in a shipped `mod.json`: **`tiers`**. For a shipped mod it
+lives only in the `registerMod` call, and `ui.mod_catalog()` deliberately does
+not report it. An installed mod's manifest may carry `tiers` (§11.5's example
+does): the validator accepts at most 8 non-empty strings of up to 32
+characters each, and the token-gated `GET /mods/installed` reports them (the
+`/info` catalog does not). As everywhere, they are declared, not enforced
+(§5).
 
 ---
 
@@ -742,7 +753,8 @@ parse a number out of it.
   ```js
   { appKind, factory(appData) -> win, serialize(win) -> record|null,
     restore?(record), retainOnClose?(record) -> bool,
-    menu?: { label, launch(), iconKey?, iconGlyph?, closedItems?() } }
+    menu?: { label, launch(), iconKey?, iconGlyph?, closedItems?() },
+    deleteLabel?, deleteMessage? }
   ```
 
   It is the same registry core's built-ins use, so a mod kind is a first-class
@@ -751,6 +763,20 @@ parse a number out of it.
   optional `restore` is called **directly**, so it does *not* get
   `openAppWindow`'s dedup-by-id — it must check `windows.get(record.id)` itself,
   because a lease-loss rebuild re-runs it.
+
+  **The Delete item.** `deleteLabel` is an opt-in, non-empty string naming what
+  the window holds; setting it gives the window's context menu a
+  `Delete <deleteLabel>` item (`Delete note`, `Delete file`). The item asks
+  first, then closes the window and removes its saved record, whatever
+  `retainOnClose` would have kept. A kind without `deleteLabel` gets no Delete
+  item, so × Close is its only way out. `deleteMessage` is an optional
+  non-empty string for that confirm; unset, it reads
+  `Delete this <deleteLabel> permanently? Its saved content is removed.`
+  Set it when that is not what your Delete does. Registration throws
+  on an empty or non-string value of either, and on a `deleteMessage` without
+  a `deleteLabel`. The shipped users are `mods/sticky/` (`deleteLabel: 'note'`)
+  and `mods/editor/` (`deleteLabel: 'file'`, with a `deleteMessage` saying the
+  file on disk is not touched).
 
   **The launcher icon.** `menu.iconKey` names an entry in core's `APP_ICON_SVG`
   table, which is **closed** — a key core does not ship resolves to nothing.
@@ -775,9 +801,10 @@ parse a number out of it.
 
 - **`ctx.registerHelpCards(cards)`** — contribute typed Help cards. **Never raw
   HTML**: `{ slug, section, title, body:[block], keys?, search? }` where
-  `block = {t:'p'|'bullet'|'sub', spans:[span]}` and
-  `span = {t:'text'|'strong'|'code'|'kbd', v:String}`. Unknown types degrade to
-  text; values are coerced to `String`. Removed on teardown, and an open Help
+  `block = {t:'p'|'bullet'|'sub'|'pre', spans:[span]}` and
+  `span = {t:'text'|'strong'|'code'|'kbd', v:String}`. An unknown block type
+  degrades to `p` and an unknown span type to `text`; values are coerced to
+  `String`, and a card with no `title` is dropped. Removed on teardown, and an open Help
   window re-renders.
 
 ### App windows: `ctx.windows.createAppWindow` (#194)
@@ -954,8 +981,9 @@ name**, a `win._hostRemoved` beside it, Help polling the core-private
 core-private `_deactivated`. Nothing registers those and nothing types them, so
 core cannot refactor its auth form, its host list or its boot sequencing without
 auditing every mod. `ctx.events` is the one channel that replaces all of it —
-and it is the channel to write **new** code against; migrating the remaining
-readers off those private names is still in progress (#204).
+and it is the channel to write **new** code against. Two shipped readers of
+those private names remain: `mods/editor/` still sets `win._onHostAuth`, and
+`mods/workspaces/` still reads `_deactivated`.
 
 ```js
 const off = ctx.events.on('state:adopted', function (payload, meta) {
@@ -1066,8 +1094,9 @@ declaring `needs: ['events']`**, deliberately: a `needs` blocks the whole mod,
 and Help without the bus is missing one corpus refresh, while Help blocked has
 no chip, no window kind and no hotkey. Weigh that trade the same way.
 
-Core still invokes `win._onHostAuth` by name for the three mods #204 has yet to
-migrate. That is legacy, not a pattern — do not add a fourth.
+Core still invokes `win._onHostAuth` by name for the one shipped mod that
+still sets it, `mods/editor/`. That is legacy, not a pattern — do not add
+another.
 
 ### Per-window teardown: `info.onModTeardown` (#195)
 
@@ -1153,11 +1182,11 @@ taskbar). The list is core's, not a caller's — each cache registers itself
 beside its own declaration — so the eight this build has (the per-host state
 cache and its save chain, the auth-prompt latch, the poll record, the `/control`
 socket, and three config caches) *and* whatever the next fragment adds are
-covered by the one call. The cautionary example is in the tree:
-`mods/host-registry/` still carries its own hand-maintained copy of that list,
-and its own comment calls that copy "a known latent gap". A list kept by a
-stranger is right on the day it is written and nothing makes it stay right —
-call this instead.
+covered by the one call. The cautionary example is in the tree's history:
+`mods/host-registry/` used to carry its own hand-maintained copy of that list,
+and its own comment called that copy "a known latent gap"; it calls this now
+(#214). A list kept by a stranger is right on the day it is written and nothing
+makes it stay right — call this instead.
 
 It returns `true` when it ran and `false` for a blank / non-string id (nothing
 to forget, and no repaint owed) or an internal failure — **never a throw**, so
@@ -1424,9 +1453,9 @@ if (!ctx.signal.aborted) {             // `.aborted`, never bare `if (ctx.signal
 
 One `AbortSignal` per **activation**, aborted when that activation ends. It
 replaces the dead-flag pattern mods hand-rolled to stop an in-flight loop from
-touching a desktop it no longer belongs to (`mods/update/`'s `restartOpDead` /
-`applyOpDead` are the worked examples, and are still written by hand — the
-migrations are not part of this).
+touching a desktop it no longer belongs to. `mods/update/` is the worked
+example: its two hand-rolled flags, `restartOpDead` and `applyOpDead`, became
+one `opDead()` that reads `ctx.signal.aborted` (#224).
 
 - **Per activation, and freshness is structural.** The controller hangs off the
   per-mod record `initMod` builds, and it builds a new one every time a mod
@@ -1451,7 +1480,7 @@ migrations are not part of this).
   `statusNode.textContent = res.error` writes into a window that is gone. **A
   continuation that touches activation-owned state must check first** — the
   result's `aborted`, or `ctx.signal.aborted` — which is precisely the job
-  `mods/update/`'s `restartOpDead` / `applyOpDead` still do by hand. The signal
+  `mods/update/`'s `opDead()` does. The signal
   cancels the request for you; it does not return you to a live mod.
 - **`if (ctx.signal)` is a capability check, not a liveness check.** The ctx is
   not dismantled at teardown, so `ctx.signal` stays truthy forever — it is the
@@ -1541,7 +1570,8 @@ answers exactly one question ("did some fragment declaring that name
 evaluate?") and a top-level `function` outlives the mod that declared it, so it
 reads *true* for a mod switched off ten minutes ago and the call lands in a
 torn-down closure. The pattern/theme pair above is the shipped reference
-migration; the remaining consumers are not migrated yet.
+migration; `mods/scratchpad/` consumes `mods/editor/`'s `'codemirror'` service
+the same way.
 
 - **`consume` implies no dependency edge.** It returns `undefined` for a
   provider that is absent, not installed, installed but not loaded this page,
@@ -1601,7 +1631,7 @@ migration; the remaining consumers are not migrated yet.
   drop revocation — and `ctx.capabilities` reports both absent, so
   `needs: ['consume']` blocks with a reason. Note that a `needs` declaration
   **blocks** the mod on a build that lacks the seam, which is why
-  `mods/theme/mod.json` deliberately does *not* declare one: it degrades to "no
+  `mods/theme/theme.js` deliberately does *not* declare one: it degrades to "no
   pattern" instead. `ctxVersion` stays `1`.
 - **Keep the `typeof` guard even with the seam.** The theme example's
   `try/catch` is not the old `ReferenceError` guard: `ctx.consume` is *absent*
@@ -1625,11 +1655,13 @@ const r = await ctx.commands.execute('scratchpad:save', args);
 ```
 
 A **named, owned** dispatch target, replacing the duck-typed fields core pokes
-by name — scratchpad's Ctrl+S rides `win._saveToServer`, and help hoists
+by name — scratchpad's Ctrl+S rode `win._saveToServer`, and help hoisted
 functions to the top level on purpose because the mod system could not
-contribute a keybinding target at all. Both fail the same way: a typo'd id, a
+contribute a keybinding target at all. Both failed the same way: a typo'd id, a
 disabled mod's `undefined` field and a real failure are all "nothing happened".
-(Those call sites are not migrated by this; the surface is new.)
+Both have moved: scratchpad registers `save`, and help registers `toggle` and
+`refresh-corpus`. The editor's `win._saveToServer` is the field core still
+reads, from the unsaved-changes prompt.
 
 **The outcome vocabulary is the point, and it is closed and branchable:**
 
@@ -1879,8 +1911,8 @@ function selfHostId() {
 These are members of the `info` bag `ctx.windows.onTerminalCreate` hands you.
 They are the **sanctioned replacement for monkey-patching an xterm instance**:
 before them, a mod that wanted to see terminal traffic replaced `term.write` by
-assignment, a scheme whose own comment in `mods/recorder/recorder.js` admits
-two patchers cannot coexist.
+assignment, a scheme whose own comment in `mods/recorder/recorder.js` admitted
+two patchers cannot coexist. Recorder now captures through these taps (#218).
 
 ```js
 ctx.windows.onTerminalCreate(function (info) {
@@ -1965,13 +1997,13 @@ armed at the moment of registration. `win.cleanups` fires only on window
 *close*, so the teardown half is what stops a disabled mod from leaving taps
 running on every terminal that is still open.
 
-**Both mechanisms coexist for one release, deliberately.** Core hooks its **own
-call sites** and nothing here touches `term.*` by assignment — `onModesChanged`
-is a subscription to xterm's public `onWriteParsed`, `onResize` to its public
-resize event. That is a compatibility requirement, not taste: recorder checks
-"is `term.write` still the function I installed" before restoring it, and a
-core wrapper on the instance would make that check false and corrupt its
-restore path. One consequence worth stating: a tap never sees anything a mod
+**Core never patches the instance.** Core hooks its **own call sites** and
+nothing here touches `term.*` by assignment — `onModesChanged` is a
+subscription to xterm's public `onWriteParsed`, `onResize` to its public resize
+event. That kept the old patching scheme working while recorder still used it:
+recorder checked "is `term.write` still the function I installed" before
+restoring it, and a core wrapper on the instance would have made that check
+false. One consequence worth stating: a tap never sees anything a mod
 writes straight to `win.term` (recorder's own playback included), because that
 is not a core call site. `docs-terminal-funnels.md` enumerates the boundary and
 its named limits.
@@ -2126,10 +2158,12 @@ arbitrary input type onto the page. `result` resolves to an object of
 on this surface at all — not a flag, not an option — which is the whole point:
 one mod can never dismiss another mod's prompt. A second `open()` while one is
 on screen waits its turn and is shown when the first settles. Core's own
-`openDialog` is a singleton that *cancels* whatever is live, and mods that
-prompt through it have to carry single-flight flags (`mods/host-registry`'s
-`_encBusy`) to stop themselves silently dismissing their own first prompt.
-That workaround class is what this surface removes.
+`openDialog` is a singleton that *cancels* whatever is live, so a mod that
+prompts through it has to keep its own prompts from overlapping, or it
+silently dismisses its own first prompt. That workaround class is what this
+surface removes. (`mods/host-registry`'s `_registryActionBusy` flag looks like
+one and is not: it serialises a whole registry action, a wider window than a
+dialog on screen, so this queue does not replace it.)
 
 **The named limit: core still wins.** `openDialog` is unmodified, so a *core*
 dialog still cancels whatever is live, including a mod's — and that mod's
@@ -2502,7 +2536,8 @@ That is an authoring judgement, not a rule.
 `x-`; an installed mod's id *must*.**
 
 The id *shape* is the same on both sides — `_MODSTORE_ID_RE` in `app.py` and
-`MOD_ID_RE` in the loader, both `[a-z0-9][a-z0-9-]{0,63}` — and `x-notes`
+`MOD_ID_RE` in the page (`50_js_constants.js`), both
+`[a-z0-9][a-z0-9-]{0,63}` — and `x-notes`
 already matched it before the rule existed. That is the point: the rule is a
 prefix convention layered on top, so **no key a shipped mod owns moves, and
 neither validator has to change.**
@@ -2584,26 +2619,25 @@ So the contract, if you want source that moves in both directions unchanged:
 
 Rules 1, 2 and 4 are enforced by the portable-mod lint in
 `tests/test_ui_assets.py`, and every shipped mod passes them. Rule 3's known
-in-tree exceptions are pinned there too, as an exact set of seven edges:
+in-tree exceptions are pinned there too, as an exact set of three edges:
 
 | top-level name (owner) | reached from |
 |---|---|
 | `openNoteOrEditorWindow` (`editor`) | core `54_js_app_windows_store.js`, `sticky` |
 | `loadCodeMirror` (`editor`) | `scratchpad` |
-| `applyPattern` (`pattern`) | `theme` |
-| `findHelpWindow`, `refreshHelpCorpus` (`help`) | core `86_js_mod_loader.js` |
-| `toggleHelpWindow` (`help`) | core `78_js_keybindings.js` |
 
 The set is a drift guard **both ways** — a stale edge fails as loudly as a new
-one — so decoupling a mod forces it to shrink. It did: #177 retired `agent-docs`
-(see `webterm/broker/mods-deprecated/README.md`), which took two edges with it,
-`editorFile` (`editor`) ← `agent-docs` and `openAgentDocsWindow` (`agent-docs`)
-← `editor`. The surviving call site in `editor.js` is a
-`typeof openAgentDocsWindow === 'function'` guard, which owns no shipped name
-and so is not an edge.
+one — so decoupling a mod forces it to shrink. It has: #177 retired
+`agent-docs` (see `webterm/broker/mods-deprecated/README.md`), which took two
+edges with it, `editorFile` (`editor`) ← `agent-docs` and
+`openAgentDocsWindow` (`agent-docs`) ← `editor`. The surviving call site in
+`editor.js` is a `typeof openAgentDocsWindow === 'function'` guard, which owns
+no shipped name and so is not an edge. #199 moved `applyPattern` (`pattern`)
+← `theme` onto `ctx.provide` / `ctx.consume`, and #213 moved help's three
+edges from core (`findHelpWindow`, `refreshHelpCorpus`, `toggleHelpWindow`)
+onto the `help:refresh-corpus` and `help:toggle` commands.
 
-So `editor`, `help` and `pattern` cannot be republished as
-installable packages unchanged. **Rule 5 is not enforced** — check it yourself.
+So `editor` cannot be republished as an installable package unchanged. **Rule 5 is not enforced** — check it yourself.
 The lint is a floor, not a proof: it reads source text, so it cannot see a
 call hidden inside `registerMod`'s own argument.
 
