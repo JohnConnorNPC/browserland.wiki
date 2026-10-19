@@ -458,7 +458,7 @@ operator names each peer in `broker_config.json`:
 | Gate | Credential | Refusals, in order |
 |---|---|---|
 | browser routes | `Authorization: Bearer <this broker's token>` (the header only) **and** `X-Browserland-Peer-Token: <the peer's browser token>` **and** `X-Browserland-Peer-Origin: <the origin that token was paired with>` | 401 `auth_required` (this broker's token) → 503 `proxy_unavailable` → 404 `unknown_peer` → 404 `peer_hop_refused` / `not_relayed` → 401 `auth_required` (no peer token) → **409 `peer_origin_changed`** (the pairing header is missing or names another origin) → 400 `bad_scope` (a repeated scope header) → 413 `body_too_large` / 400 `bad_length` / 408 `body_timeout` (only a GET or other non-POST/PUT that carries a body, which is drained and dropped) → 503 `peer_busy` |
-| `/peer/<id>/mcp/*` | `Authorization: Bearer <the peer's MCP token>` and nothing of this broker's; `X-Browserland-Peer-Origin` optional | 401 `auth_required` (no bearer — checked before any lookup) → 403 `hub_credential_refused` (the bearer, or the `X-Browserland-Mcp-Admin` header, equals one of this broker's own tokens — browser, MCP, MCP admin or broker admin; compared in constant time, never logged, nothing forwarded; a peer configured with the same token is refused too) → 404 `unknown_peer` (also for a peer without `mcp: true`) → 503 `proxy_unavailable` → 404 `peer_hop_refused` / 404 `not_relayed` → **409 `peer_origin_changed`** (only when the pairing header is sent and names another origin) → 400 `bad_scope` → 413 `body_too_large` / 400 `bad_length` / 408 `body_timeout` (the body is read whole first) → 503 `peer_busy` |
+| `/peer/<id>/mcp/*` | `Authorization: Bearer <the peer's MCP token>` and nothing of this broker's; `X-Browserland-Peer-Origin` optional | 401 `auth_required` (no bearer — checked before any lookup) → 404 `unknown_peer` (also for a peer without `mcp: true`; the answer is the same whatever the bearer is, a hub token included) → 403 `hub_credential_refused` (only for a known `mcp: true` peer: the bearer, or the `X-Browserland-Mcp-Admin` header, equals one of this broker's own tokens — browser, MCP, MCP admin or broker admin; compared in constant time, never logged, nothing forwarded; a peer configured with the same token is refused too) → 503 `proxy_unavailable` → 404 `peer_hop_refused` / 404 `not_relayed` → **409 `peer_origin_changed`** (only when the pairing header is sent and names another origin) → 400 `bad_scope` → 413 `body_too_large` / 400 `bad_length` / 408 `body_timeout` (the body is read whole first) → 503 `peer_busy` |
 
 Every refusal happens before anything is dialed. Browser-gate bodies are
 `{"ok": false, "error": …}`; MCP-gate bodies are `{"error": …}`, the MCP
@@ -532,12 +532,14 @@ Hosts row's mode control writes them (a registry import never does).
 
 | Method | Paths |
 |---|---|
-| GET | `/mcp/info`, `/mcp/terminals`, `/mcp/profiles`, `/mcp/desktop`, `/mcp/config` |
-| POST | `/mcp/read`, `/mcp/input`, `/mcp/reset`, `/mcp/flush`, `/mcp/pace`, `/mcp/launch`, `/mcp/window`, `/mcp/desktop`, `/mcp/config`, `/mcp/knobs` |
+| GET | `/mcp/info`, `/mcp/terminals`, `/mcp/profiles`, `/mcp/desktop` |
+| POST | `/mcp/read`, `/mcp/input`, `/mcp/reset`, `/mcp/flush`, `/mcp/pace`, `/mcp/launch`, `/mcp/window`, `/mcp/desktop`, `/mcp/knobs` |
 
 **Anything absent is denied** (exact match, no prefixes). Never relayed:
 `GET /`, `/help-corpus.json`, `/vendor/*`, `/mods/<id>/<gen>/*`,
-`/mods/install|uninstall|rescan|installed`, `POST /restart`,
+`/mods/install|uninstall|rescan|installed`, `GET`/`POST /mcp/config` (a
+browser-realm route on the peer, so the MCP gate's bearer never goes there; it
+answers 404 `not_relayed`), `POST /restart`,
 `WS /browserland`, `GET`/`PUT /state` and `/status/fetch` (`/ws` and
 `/control` cross as [sockets](#sockets)). A path naming another `/peer/` hop is refused
 (`peer_hop_refused`). `OPTIONS` is not routed on the prefix (405, never
@@ -1397,9 +1399,13 @@ mode override, it never carries over a reconnect.
 are global: a declared scope never changes this list, and a scoped caller may
 launch any of them.
 
-**`POST /mcp/launch`** — refused with **403 `terminals_disabled`** when the
-broker has `terminals: false` (#253, checked first, whatever `allow_launch` says),
-then requires `allow_launch` (else **403 `launch_disabled`**).
+**`POST /mcp/launch`** — after the shared `/mcp/*` refusals (**403
+`mcp_disabled`**, **401 `auth_required`**, the scope and admin-header errors)
+it is refused with **503 `restarting`** while the broker quiesces (#260, the
+same order `POST /launch` uses, before every refusal below and before the body
+is parsed), then with **403 `terminals_disabled`** when the
+broker has `terminals: false` (#253, checked before `allow_launch`, whatever it
+says), then requires `allow_launch` (else **403 `launch_disabled`**).
 Body reuses the `/launch` shape plus an MCP-only `mode`: `{"profile": <str>,
 "cols": 80, "rows": 24, "title": <str>, "cwd": <str>,
 "mode": "off"|"read"|"readwrite"}`, all optional (dims default 80×24 and are clamped to
@@ -1524,7 +1530,7 @@ its first `hello`) is editable by its owner. `GET /mcp/info` answers
 | 413 | `body_too_large` | through a broker's `/peer/<id>/mcp` prefix: the request body is over 1 MiB; refused before any dial (#252) |
 | 408 | `body_timeout` | through a broker's `/peer/<id>/mcp` prefix: the whole request body did not arrive within 5 s; refused before any dial (#252) |
 | 400 | `bad_length` | through a broker's `/peer/<id>/mcp` prefix: the request's `Content-Length` is not an integer; refused before any dial (#252) |
-| 403 | `hub_credential_refused` | through a broker's `/peer/<id>/mcp` prefix: the bearer (or the `X-Browserland-Mcp-Admin` header) is one of that broker's own tokens, which is never sent to a peer, a peer given the same token included; nothing is forwarded (#261) |
+| 403 | `hub_credential_refused` | through a broker's `/peer/<id>/mcp` prefix, for a peer that exists and has `mcp: true` (an unknown or not-opted-in peer answers `unknown_peer` instead): the bearer (or the `X-Browserland-Mcp-Admin` header) is one of that broker's own tokens, which is never sent to a peer, a peer given the same token included; nothing is forwarded (#261) |
 | 502 | `desktop_op_failed` | the browser's desktop op raised |
 | 400 | `bad_op` / `bad_args` | `/mcp/desktop` op outside the allowlist / op arguments invalid |
 
@@ -1738,6 +1744,21 @@ need it in the `X-Webterm-Admin` header (**403 `admin_required`** without it,
 the page token only. They are
 deliberately **not** lease-gated: this is broker configuration, and the point is
 being able to administer a broker somebody else is using right now.
+
+**The admin token guards routes, not files.** The admin token does not stop a
+holder of the page token from writing files into `mods_dir` through `/file/*`:
+those routes are host-wide (no root confines them), carry no admin gate, and a
+broker that serves the UI scans `mods_dir` at its next boot and serves whatever
+passes the scanner there. That boot-time scan applies the same rules as `POST
+/mods/rescan` and asks for no admin header. Those rules are coherence checks,
+not a barrier against someone who can write `mods_dir`: a generation whose own
+`.gen.json` says the store installed it is not re-linted for `permissions`, and
+a writer can write that file too. So with `admin_token` set, install,
+uninstall, rescan and the two policy writes still need the header, but a
+page-token holder can still get a package served after a restart by writing it
+into `mods_dir` directly. A check that refuses `/file/*` writes inside
+`mods_dir` is not part of 1.0; keep `mods_dir` as protected as the broker's own
+configuration.
 
 **A mod is not sandboxed.** It runs same-origin with the page's full authority
 and can reach `/file/*`, `/session/*`, `/state` and `/mcp/*` directly; `ctx`

@@ -77,8 +77,9 @@ unaffected. See [[Technical-Reference#peer-proxy-252]].
 **What changed.** The hub refuses to pass any of its own tokens (MCP, browser,
 MCP admin or broker admin) to a peer: a call on a `/peer/<id>/mcp/*` entry
 whose bearer, or `X-Browserland-Mcp-Admin` header, equals one of them answers
-403 `hub_credential_refused` and nothing is forwarded. Before, the hub relayed
-whatever bearer it was given.
+403 `hub_credential_refused` (for a peer that exists and has `mcp: true`; an
+unknown or not-opted-in peer answers `unknown_peer` instead) and nothing is
+forwarded. Before, the hub relayed whatever bearer it was given.
 
 **Does this affect me?** Only if a hub and a peer share one MCP token and an
 MCP client's peer entry (`http://<hub>/peer/<id>`) carries it. That setup
@@ -154,6 +155,26 @@ status window, or put `"status_fetch_enabled": true` in that broker's
 
 ---
 
+## The admin token guards routes, not files (#191)
+
+**What changed.** Nothing in the code. 1.0 states a limit that was only implied
+before: the `admin_token` you can set in the broker's config makes install,
+uninstall, rescan and the two policy writes need the `X-Webterm-Admin` header,
+but it does not stop a holder of the page token from writing files into
+`mods_dir` through `/file/*`, and a broker that serves the UI scans `mods_dir`
+at its next boot and serves whatever validates there, with no admin header.
+
+**Does this affect me?** Only if you rely on `admin_token` to keep a page-token
+holder (or an installed mod) from getting code served. It keeps the install
+routes apart from the page token; it is not a boundary around `mods_dir`.
+
+**What to do.** Treat the page token as able to change what the next boot
+serves, and keep `mods_dir` as protected as the broker's config. A check that
+refuses `/file/*` writes inside `mods_dir` is not part of 1.0. See the *Mods*
+section of [[Technical-Reference]].
+
+---
+
 ## A mod package must declare what it uses (#193)
 
 **What changed.** Installing a mod checks its scripts against the
@@ -185,6 +206,23 @@ already have keep restoring and saving.
 **What to do.** Open `AGENTS.md` and `CLAUDE.md` with the text editor or the
 file manager. Bringing the mod back is a source-tree change, described in
 `webterm/broker/mods-deprecated/README.md`.
+
+---
+
+## The full CSP is Report-Only at 1.0 (#190)
+
+**What changed.** Nothing new is enforced. The policy a browser enforces is
+still the narrow one: `script-src` (the broker's own scripts, with a hash for
+the page's one inline script) and `frame-ancestors 'none'`. The fuller policy is
+sent on every response as `Content-Security-Policy-Report-Only` at 1.0: the
+browser reports what it would block and blocks nothing. Enforcing it waits for
+a re-soak in the deployed shape (https and wss behind a proxy).
+
+**Does this affect me?** Only if you count on the CSP to restrict more than
+scripts and framing. It does not, yet.
+
+**What to do.** Nothing. Enforcing the fuller policy is planned after a
+re-soak in the deployed shape; no release is promised.
 
 ---
 
