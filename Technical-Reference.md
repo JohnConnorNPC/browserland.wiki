@@ -899,6 +899,16 @@ socket closes, and nobody else is promoted then. Frames the page sends: `{"type"
   nonce (`null` if the ping carried no integer `n`); the rest is the live lease,
   built exactly like a status, so a page whose status went missing re-learns it
   from any ping, and the page runs it through the same path as a status frame.
+* **`{"type": "session_launched", "id": <int>, "gen": <int>, "bootId":
+  "<str>"}`** (#262) — to ONE socket of the lease holder, after a successful
+  `POST /mcp/launch` with `allow_desktop` on: open window `id`. There is no
+  answer. The page parks the id the way its own launch does and opens it once
+  `/sessions` lists it, but only if that page holds the lease at that `gen`
+  and run, its view is fully up, and it has not seen this launch before. A
+  page that predates the frame ignores it. Delivery is best-effort: a frame
+  that lands on a page that cannot open the window (a popped-out window or a
+  background tab of the same profile whose view is not up) is dropped, and
+  the window stays a chip, which any desktop op opens.
 * **A repeat `become_active` from the current holder is idempotent.** It bumps no
   generation, closes no socket (no 4409) and tells nobody else: only the sending
   socket gets the status again. A `become_active` from anyone else flips the
@@ -1149,6 +1159,27 @@ browser keys the answers it has given on host, run and rid (#250).
   op (opened before an update and not reloaded since) does not know that op
   and answers it **400 `bad_op`**, the same bytes as the broker's own
   allowlist refusal: reload that tab.
+* **Chip-only windows (#262).** A terminal can be live on the broker but
+  only a taskbar chip on that desktop: in its session list with no window
+  (launched over MCP, or closed by the user). Every window op except `get`,
+  and `workspaces:send-window`, opens such a window first with the same
+  `openWindow` a chip click runs, then applies. The open happens only
+  after the op's arguments and the visibility gate pass (and, for
+  `send-window`, the mod answers `workspaces:list` and the target is one of
+  its workspaces), so an op refused there opens nothing; `tab_into`/`split` check
+  that both windows can open before opening either. `move_column`/
+  `set_width` on a chip that would open floating answer `bad_args`
+  `not_tiled`, and `set_geometry` on one that would open tiled
+  `not_floating`, without opening it. An op can therefore reopen a window
+  the user closed. Only `focus` takes keyboard focus: every other op, and
+  the open it may do, runs inside `withoutFocus`, so `bringToFront` moves no
+  focus, `lastTermId`, `frontId` or focused column (a float still stacks),
+  for the window it names and for the next two frames. A window opened from
+  a `session_launched` frame opens the same way. A layout entry with no
+  session is never opened. An op
+  naming an int id the page has not polled yet (just after
+  `launch_terminal`) first waits for one session refresh, bounded at 2 s,
+  then answers.
 
 **`GET /mcp/desktop`** — op `get`; answers `200 {"ok": true, …snapshot}`.
 The snapshot (as the lease-holding browser produces it, after the broker's
@@ -1159,6 +1190,11 @@ windows are left out): `id` (an int), `title`, `kind`, `tiled`, `column`, `row`,
 for a custom width), `tabbed`/`split`, `minimized`, `workspace`, and
 `geometry` (`{x,y,w,h}` when floating — **per-browser pixel geometry, as that
 browser sees it**; never stored on the broker; absent when tiled).
+**`chips`** (#262) lists, separately, the terminals of this broker that are only
+a taskbar chip on that desktop (no window yet: launched over MCP, or closed by
+the user), as `{id, title}` with the same identity and visibility rules as the
+rows; any arrange op opens one. The rows never hold them. A page or broker that
+predates #262 sends no `chips` (an older broker drops the unknown key whole).
 Every top-level field is rebuilt and type-checked broker-side — `viewport`
 ints, `mode` a short string, `focused_column`/`active_workspace` int or null,
 `home` a bool, `workspaces` a bounded list of small typed rows or null — so
@@ -1377,6 +1413,12 @@ Response is the launcher's:
 
 **200** when the agent registered within 10 s, **202** when it spawned but had
 not said `hello` yet (`"registered":false`).
+
+After either (#262), when `allow_desktop` is on, the broker sends the lease
+holder a `session_launched` frame for the new id in a detached task, so the
+browser opens the window by itself. The reply never waits for it, and a launch
+with no lease holder sends nothing (the window stays a chip that any desktop
+op opens). A failed launch sends nothing.
 
 Every **MCP** launch, scoped or not, takes the same path (#243): the window's
 row in `webterm_mcp_windows.json` is written before the agent is spawned, with
