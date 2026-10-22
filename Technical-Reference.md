@@ -224,7 +224,25 @@ no loopback exemption, no opt-out. Resolution (never returns nothing):
 `$WEB_TERMINAL_TOKEN` → config `auth_token` → the `webterm_token.json` sidecar
 beside the state store → **mint** `secrets.token_urlsafe(32)` into it. Compared
 with `hmac.compare_digest`. `python -m webterm.broker --print-token` reports it
-without minting or starting a server.
+without minting or starting a server. A resolved browser token shorter than 16
+characters refuses to start; the MCP token has no such floor yet (#260).
+
+**A wrong token is answered late (#260).** A wrong token's 401 is answered
+after one second while fewer than 32 are waiting, and at once beyond that, on
+every browser gate, `/mcp/*`, `/peer/*`, `/ws` and `/control`. A correct token
+is never delayed, and a missing one is a plain 401. Not delayed: the producer
+`/browserland` dial and the help corpus, which answers a wrong token with the
+public corpus (a 200). A browser still holding a rotated token waits a second
+on each poll until you log in again.
+
+A terminal's shell inherits the broker's environment without
+`WEB_TERMINAL_TOKEN`, the MCP tokens (`WEB_TERMINAL_MCP_TOKEN`,
+`WEB_TERMINAL_MCP_ADMIN_TOKEN`, `BROWSERLAND_MCP_TOKEN`,
+`BROWSERLAND_MCP_ADMIN_TOKEN`) and `BROWSERLAND_MCP_HOSTS` (#260). When the
+environment pins them, they come from the environment you set for the broker
+(a unit file, a shell profile); otherwise the Control Panel's MCP access fields
+and **Copy .mcp.json** show the MCP tokens. `--print-token` prints only the
+browser token.
 
 Loopback was never a sound exemption: `tailscale serve` in front of a
 `127.0.0.1` bind (the topology [[Setup-and-Onboarding]] recommends) makes every
@@ -1126,9 +1144,11 @@ browser keys the answers it has given on host, run and rid (#250).
   not at all, but `dispatched: true` means a send of the op was started, so a
   browser may have it and may have applied it before it learned it was
   deposed: check with `get` before retrying. Only `dispatched: false` (no browser was ever sent the op)
-  promises nothing was applied. The broker never sends an op once the lease
-  has moved on, and the browser refuses an op from a host whose lease it lost,
-  from an older lease generation, or from another broker run (#250).
+  promises nothing was applied. The broker never starts sending an op once
+  the lease has moved on; a send it started while the lease was live can still
+  reach the deposed browser, and the agent is then told `dispatched: true`.
+  The browser refuses an op from a host whose lease it lost, from an older
+  lease generation, or from another broker run (#250).
 * **Visibility.** Every frame relayed for a NON-admin caller carries
   `args.visible` — the int ids of the caller's visible windows on this broker
   (effective mode ≠ `off`, in scope), computed at relay time; an admin's frame
@@ -1569,15 +1589,15 @@ absolute server paths, shown only to a holder of the browser token.
 
 **`POST /mcp/config`** — partial update of any of `enabled`, `default_mode`
 (`off`/`read`/`readwrite`), `allow_launch`, `allow_desktop` (#244), `token`,
-`generate:true` (mint a
-fresh `token_urlsafe(32)`), `admin_token` (the #245 credential: `null` or `""`
-clears it) or `admin_generate:true` (mint/rotate — a server-minted value only,
-never a client-chosen secret). Validated before any write; returns the GET
-shape. While the env pins the token, `token`/`generate` edits are **ignored**
-(the live token stays the env value), and the same rule holds for
-`admin_token`/`admin_generate` under `WEB_TERMINAL_MCP_ADMIN_TOKEN`. Errors:
-`bad_json` (400), `bad_mode` (400),
-`bad_token` (400, non-string `token`/`admin_token`).
+`generate:true` (mint a fresh `token_urlsafe(32)`), `admin_token` (the #245
+credential: `null` or `""` clears it; any other string is refused) or
+`admin_generate:true` (mint/rotate — a server-minted value only, never a
+client-chosen secret). Validated before any write; returns the GET shape. While
+the env pins the token, `token`/`generate` edits are **ignored** (the live token
+stays the env value), and the same rule holds for `admin_token`/`admin_generate`
+under `WEB_TERMINAL_MCP_ADMIN_TOKEN`. Errors: `bad_json` (400), `bad_mode`
+(400), `bad_token` (400, non-string `token`/`admin_token`, or a non-empty
+`admin_token` string).
 
 **`POST /mcp/knobs`** (#245, admin credential required) — body
 `{"default_mode"?: "off"|"read"|"readwrite", "allow_launch"?: bool,
@@ -1763,6 +1783,26 @@ into `mods_dir` directly. A check that refuses `/file/*` writes inside
 `mods_dir` is not part of 1.0; keep `mods_dir` as protected as the broker's own
 configuration.
 
+**The admin token is typed into the page the mods run in.** The *Admin token
+required* dialog is page code, the page holds the token in memory, and page
+code adds the `X-Webterm-Admin` header. Every installed mod runs in that same
+page with the page's full authority, and its script is fetched and run even
+while it is unchecked in the Mods pane. So a hostile installed mod can read the
+admin token the next time you type it, or send its own admin request once you
+have. The admin token ends the *standing* ability of the page token, and of
+every mod holding it, to install the next mod; it does not protect an admin act
+made from a page where a hostile mod is loaded. `?nomods=1` loads no mod, but
+it mounts no Mods pane either, so install and uninstall are not on that page.
+When you do not trust every installed mod, make the admin request from outside
+the page, with `B`, `AUTH` and `ADMIN` set to the broker's URL, page token and
+admin token, for example:
+
+```bash
+curl -s -X POST "$B/mods/uninstall" \
+  -H "Authorization: Bearer $AUTH" -H "X-Webterm-Admin: $ADMIN" \
+  -H 'content-type: application/json' -d '{"id":"x-notes"}'
+```
+
 **A mod is not sandboxed.** It runs same-origin with the page's full authority
 and can reach `/file/*`, `/session/*`, `/state` and `/mcp/*` directly; `ctx`
 grants it nothing it lacks. So the trust event is the **token-gated install**,
@@ -1785,8 +1825,9 @@ un-prefixed namespace is reserved for shipped mods). `manifest.scripts` is a
 required non-empty list of `.js` names; `entry` and every other unknown key are
 **rejected**, not ignored. Files are text only (`.js`/`.css`/`.md`), UTF-8,
 BOM-free, newline-terminated, ≤ `ui._MAX_LINES` lines; a `.css` may not use
-`@import`, contain `http://` or `https://` anywhere outside a comment, or start
-a `url()` argument or string with `//`. A manifest `permissions` list (from
+`@import`, contain `http://` or `https://` anywhere outside a comment, contain
+a backslash (a CSS escape) outside a comment, or start a `url()` argument or
+string with `//`. A manifest `permissions` list (from
 `clipboard`, `egress`, `file`, `remote-admin`, `session`, #193) must declare
 what the source uses. Caps: 32 mods, 32 files/mod,
 256 KiB/file, 512 KiB/mod. Returns
